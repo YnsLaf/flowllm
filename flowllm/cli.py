@@ -1,0 +1,408 @@
+"""Command line. ``flowllm`` with no arguments prints the banner and the commands."""
+
+from __future__ import annotations
+
+import argparse
+import re
+import sys
+from pathlib import Path
+
+from . import __version__
+from .hardware import default_compute_dtype, detect, dtype_name, parse_dtype
+from .manifest import Manifest, is_prepared
+from .ui import ACCENT, MUTED, console, format_bytes, plan_table, show_banner, welcome
+
+CACHE = Path.home() / ".cache" / "flowllm"
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.command is None:
+        welcome(console(), animate=False if args.no_banner else None)
+        return 0
+    try:
+        return args.func(args)
+    except KeyboardInterrupt:
+        console().print("\n[dim]stopped[/dim]")
+        return 130
+    except Exception as exc:
+        console().print(f"[red]error:[/red] {exc}")
+        if args.debug:
+            console().print_exception()
+        return 1
+
+
+def build_parser() -> argparse.ArgumentParser:
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--no-banner", action="store_true", help="skip the startup animation")
+    common.add_argument("--debug", action="store_true", help="print a traceback on failure")
+    parser = argparse.ArgumentParser(
+        prog="flowllm",
+        description="Run a Hugging Face model by pinning the layers that fit and streaming the rest.",
+        parents=[common],
+    )
+    parser.add_argument("--version", action="version", version=f"flowllm {__version__}")
+    sub = parser.add_subparsers(dest="command")
+
+    info = sub.add_parser("info", parents=[common], help="show the device and free memory")
+    info.add_argument("--device", default=None, help="cuda, cuda:N, mps, or cpu")
+    info.set_defaults(func=cmd_info)
+
+    prepare = sub.add_parser("prepare", parents=[common], help="split a model into per-layer safetensors")
+    prepare.add_argument("model", help="Hugging Face repo id or a local model directory")
+    prepare.add_argument("--out", required=True, help="directory to write")
+    prepare.add_argument("--quant", choices=("int8", "int4"), default=None)
+    prepare.add_argument("--dtype", default="float16", help="storage dtype: float16 or float32")
+    prepare.add_argument("--predictor", action="store_true", help="also fit the FFN predictor")
+    prepare.add_argument("--bundle-size", type=int, default=64)
+    prepare.add_argument("--predict-budget", type=float, default=0.5)
+    prepare.set_defaults(func=cmd_prepare)
+
+    plan = sub.add_parser("plan", parents=[common], help="show the pin plan for a prepared model")
+    plan.add_argument("model", help="prepared model directory")
+    _add_runtime_flags(plan, with_predictor=False)
+    plan.set_defaults(func=cmd_plan)
+
+    chat = sub.add_parser("chat", parents=[common], help="chat with a model")
+    chat.add_argument("model", help="prepared directory, local HF directory, or repo id")
+    _add_runtime_flags(chat, with_predictor=True)
+    chat.add_argument("--max-new-tokens", type=int, default=256)
+    chat.add_argument("--temperature", type=float, default=0.7)
+    chat.add_argument("--top-p", type=float, default=0.9)
+    chat.add_argument("--quant", choices=("int8", "int4"), default=None)
+    chat.set_defaults(func=cmd_chat)
+
+    predict = sub.add_parser("predictor", parents=[common], help="fit the optional activation predictor")
+    predict.add_argument("model", help="prepared model directory")
+    predict.add_argument("--bundle-size", type=int, default=64)
+    predict.add_argument("--epochs", type=int, default=6)
+    predict.add_argument("--tokens", type=int, default=64)
+    predict.add_argument("--budget", type=float, default=0.5)
+    predict.add_argument("--device", default=None)
+    predict.set_defaults(func=cmd_predictor)
+
+    bench = sub.add_parser("bench", parents=[common], help="compare flowllm, transformers, and AirLLM")
+    bench.add_argument("--model", default="Qwen/Qwen2.5-0.5B-Instruct")
+    bench.add_argument("--tokens", type=int, default=16)
+    bench.add_argument("--out", default="assets", help="directory for the json and png")
+    bench.add_argument("--prepared", default=None, help="reuse a prepared directory")
+    bench.add_argument("--dtype", default="float16")
+    bench.add_argument("--skip-airllm", action="store_true")
+    bench.add_argument("--airllm-python", default=None, help="interpreter that has airllm installed")
+    bench.add_argument("--max-ram", type=parse_bytes, default=None, help="RAM cap for the streaming run")
+    bench.set_defaults(func=cmd_bench)
+    return parser
+
+
+def _add_runtime_flags(parser: argparse.ArgumentParser, with_predictor: bool) -> None:
+    parser.add_argument("--device", default=None)
+    parser.add_argument("--dtype", default=None, help="compute dtype (default: float16 on CPU)")
+    parser.add_argument("--max-ram", type=parse_bytes, default=None, help="pin budget, e.g. 512MB")
+    parser.add_argument("--max-vram", type=parse_bytes, default=None)
+    parser.add_argument("--no-prefetch", action="store_true")
+    if with_predictor:
+        parser.add_argument("--predictor", action="store_true")
+        parser.add_argument("--budget", type=float, default=0.5, help="fraction of FFN neurons")
+        parser.add_argument("--measure", action="store_true", help="record sparse-vs-dense FFN cosine")
+
+
+def cmd_info(args) -> int:
+    from rich.table import Table
+
+    hw = detect(args.device)
+    out = console()
+    if not args.no_banner:
+        show_banner(out, animate=False)
+    table = Table(show_header=False, box=None, pad_edge=False)
+    table.add_column(style=MUTED, min_width=12)
+    table.add_column()
+    table.add_row("backend", hw.backend)
+    table.add_row("device", hw.device)
+    table.add_row("name", hw.name)
+    table.add_row("processor", hw.processor or "—")
+    table.add_row("ram free", f"{format_bytes(hw.ram_free)}  /  {format_bytes(hw.ram_total)}")
+    if hw.vram_total:
+        table.add_row("vram free", f"{format_bytes(hw.vram_free)}  /  {format_bytes(hw.vram_total)}")
+    else:
+        table.add_row("vram", "none")
+    out.print(table)
+    return 0
+
+
+def cmd_prepare(args) -> int:
+    from rich.progress import BarColumn, Progress, SpinnerColumn, TextColumn, TimeElapsedColumn
+
+    from .prepare import prepare
+
+    out = console()
+    out.print(f"[{ACCENT}]prepare[/]  {args.model}")
+    out.print(f"[dim]writing {args.out}  storage {args.dtype}  quant {args.quant or 'none'}[/dim]")
+    with Progress(
+        SpinnerColumn(style=ACCENT),
+        TextColumn("{task.description}"),
+        BarColumn(bar_width=32),
+        TextColumn("{task.completed}/{task.total}"),
+        TimeElapsedColumn(),
+        console=out,
+    ) as progress:
+        task = progress.add_task("loading", total=1)
+
+        def on_shard(index, total, name):
+            progress.update(task, completed=index, total=max(total, 1), description=name)
+
+        prepare(
+            args.model,
+            args.out,
+            quant=args.quant,
+            storage_dtype=parse_dtype(args.dtype),
+            on_shard=on_shard,
+        )
+    manifest = Manifest.load(args.out)
+    counts: dict[str, int] = {}
+    for shard in manifest.shards:
+        counts[shard.kind] = counts.get(shard.kind, 0) + 1
+    summary = "  ".join(f"{n} {kind}" for kind, n in sorted(counts.items()))
+    out.print(f"[{ACCENT}]done[/]  {summary}")
+    if args.predictor:
+        return _fit(Path(args.out), args.bundle_size, 6, args.predict_budget, 64, None)
+    return 0
+
+
+def cmd_plan(args) -> int:
+    from .planner import budgets_for, plan_shards
+
+    directory = Path(args.model)
+    if not is_prepared(directory):
+        raise FileNotFoundError(f"{directory} is not a prepared model.")
+    manifest = Manifest.load(directory)
+    hardware = detect(args.device)
+    dtype = parse_dtype(args.dtype) if args.dtype else default_compute_dtype(hardware)
+    vram, ram = budgets_for(hardware, args.max_vram, args.max_ram)
+    plan = plan_shards(manifest.shards, vram, ram, dtype.itemsize)
+    out = console()
+    out.print(plan_table(manifest, plan, dtype.itemsize))
+    counts = plan.counts()
+    out.print(
+        f"\n[dim]{hardware.describe()}[/dim]\n"
+        f"budget  vram {format_bytes(vram)}  ram {format_bytes(ram)}  "
+        f"compute {dtype_name(dtype)}\n"
+        f"placed  {counts['vram']} vram   {counts['ram']} ram   {counts['disk']} disk"
+    )
+    if plan.forced:
+        out.print(f"[dim]kept resident over budget: {', '.join(plan.forced)}[/dim]")
+    return 0
+
+
+def cmd_chat(args) -> int:
+    out = console()
+    if not args.no_banner:
+        show_banner(out, animate=out.is_terminal)
+    directory = resolve_model(args.model, args.quant, out)
+    engine = _engine_from_args(args, directory, out)
+    counts = engine.plan.counts()
+    out.print(
+        f"[{ACCENT}]{engine.manifest.model_type}[/]  {engine.hardware.device}  "
+        f"{counts['vram']} vram  {counts['ram']} ram  {counts['disk']} disk  "
+        f"{dtype_name(engine.dtype)}"
+    )
+    out.print("[dim]/exit  /clear  /plan[/dim]\n")
+    messages: list[dict] = []
+    while True:
+        try:
+            prompt = out.input("[bold]you[/]  ").strip()
+        except EOFError:
+            out.print()
+            break
+        if not prompt:
+            continue
+        if prompt in {"/exit", "/quit"}:
+            break
+        if prompt == "/clear":
+            messages.clear()
+            out.print("[dim]context cleared[/dim]")
+            continue
+        if prompt == "/plan":
+            out.print(plan_table(engine.manifest, engine.plan, engine.dtype.itemsize))
+            continue
+        messages.append({"role": "user", "content": prompt})
+        ids = engine.encode("", messages=messages)
+        out.print(f"[{ACCENT}]flowllm[/]  ", end="")
+        parts: list[str] = []
+        for piece in engine.generate(
+            input_ids=ids,
+            max_new_tokens=args.max_new_tokens,
+            temperature=args.temperature,
+            top_p=args.top_p,
+            stream=True,
+        ):
+            parts.append(piece)
+            out.print(piece, end="")
+        out.print("\n")
+        messages.append({"role": "assistant", "content": "".join(parts).strip()})
+        if engine.measure_sparsity and engine.stats.mlp_cosine:
+            avg = sum(engine.stats.mlp_cosine) / len(engine.stats.mlp_cosine)
+            frac = sum(engine.stats.neuron_fraction) / len(engine.stats.neuron_fraction)
+            out.print(f"[dim]sparsity  neurons {frac:.0%}  ffn cosine {avg:.3f}[/dim]")
+    engine.close()
+    return 0
+
+
+def cmd_predictor(args) -> int:
+    directory = Path(args.model)
+    if not is_prepared(directory):
+        raise FileNotFoundError(f"{directory} is not a prepared model.")
+    return _fit(directory, args.bundle_size, args.epochs, args.budget, args.tokens, args.device)
+
+
+def cmd_bench(args) -> int:
+    from rich.table import Table
+
+    from .benchmark import run_benchmark
+
+    out = console()
+    out.print(f"[{ACCENT}]bench[/]  {args.model}  {args.tokens} new tokens  {args.dtype}")
+    results = run_benchmark(
+        model_id=args.model,
+        tokens=args.tokens,
+        out_dir=Path(args.out),
+        prepared=args.prepared,
+        dtype=args.dtype,
+        skip_airllm=args.skip_airllm,
+        airllm_python=args.airllm_python,
+        stream_ram_bytes=args.max_ram,
+        console=out,
+    )
+    table = Table(title="measured", header_style=f"bold {ACCENT}", border_style="grey37")
+    table.add_column("backend")
+    table.add_column("tok/s", justify="right")
+    table.add_column("ttft", justify="right")
+    table.add_column("peak rss", justify="right")
+    table.add_column("status")
+    for row in results["runs"]:
+        if row.get("status") != "ok":
+            table.add_row(row["name"], "—", "—", "—", row.get("status", "failed"))
+            continue
+        table.add_row(
+            row["name"],
+            f"{row['tokens_per_second']:.2f}",
+            f"{row['ttft_seconds']:.3f}s",
+            format_bytes(int(row["peak_rss_bytes"])),
+            "ok",
+        )
+    out.print(table)
+    out.print(f"[dim]{results.get('hardware', '')}[/dim]")
+    out.print(f"[dim]wrote {results['json']}[/dim]")
+    if results.get("chart"):
+        out.print(f"[dim]wrote {results['chart']}[/dim]")
+    return 0 if any(row.get("status") == "ok" for row in results["runs"]) else 1
+
+
+def _fit(directory, bundle_size, epochs, budget, tokens, device) -> int:
+    from rich.progress import BarColumn, Progress, SpinnerColumn, TextColumn, TimeElapsedColumn
+
+    from .predictor import fit_predictor
+
+    out = console()
+    out.print(f"[{ACCENT}]predictor[/]  bundle {bundle_size}  budget hint {budget:.0%}")
+    with Progress(
+        SpinnerColumn(style=ACCENT),
+        TextColumn("{task.description}"),
+        BarColumn(bar_width=32),
+        TimeElapsedColumn(),
+        console=out,
+    ) as progress:
+        task = progress.add_task("calibrating", total=None)
+
+        def on_layer(done, total, layer):
+            label = "saving" if layer < 0 else f"layer {layer}"
+            progress.update(task, description=label, completed=done, total=max(total, 1))
+
+        path = fit_predictor(
+            directory,
+            bundle_size=bundle_size,
+            epochs=epochs,
+            budget_hint=budget,
+            max_tokens=tokens,
+            device=device,
+            on_layer=on_layer,
+        )
+    out.print(f"[{ACCENT}]done[/]  {path}")
+    out.print("[dim]enable it at runtime with --predictor[/dim]")
+    return 0
+
+
+def _engine_from_args(args, directory: Path, out):
+    from rich.progress import BarColumn, Progress, SpinnerColumn, TextColumn, TimeElapsedColumn
+
+    from .engine import FlowLLM
+
+    holder: dict = {}
+
+    def on_step(index, total, name):
+        progress = holder.get("progress")
+        task = holder.get("task")
+        if progress is not None and total:
+            progress.update(task, completed=index, total=total, description=name)
+
+    with Progress(
+        SpinnerColumn(style=ACCENT),
+        TextColumn("{task.description}"),
+        BarColumn(bar_width=32),
+        TextColumn("{task.completed}/{task.total}"),
+        TimeElapsedColumn(),
+        console=out,
+    ) as progress:
+        holder["progress"] = progress
+        holder["task"] = progress.add_task("pinning", total=1)
+        return FlowLLM(
+            directory,
+            device=args.device,
+            dtype=args.dtype,
+            max_ram_bytes=args.max_ram,
+            max_vram_bytes=args.max_vram,
+            prefetch=not args.no_prefetch,
+            predictor=bool(getattr(args, "predictor", False)),
+            predict_budget=float(getattr(args, "budget", 0.5)),
+            measure_sparsity=bool(getattr(args, "measure", False)),
+            on_step=on_step,
+        )
+
+
+def resolve_model(source: str, quant: str | None, out) -> Path:
+    """Return a prepared directory, preparing ``source`` into the cache if needed."""
+    path = Path(source)
+    if path.is_dir() and is_prepared(path):
+        return path
+    if path.is_dir() and (path / "config.json").is_file():
+        dest = CACHE / _slug(path.name)
+        origin: str | Path = path
+    else:
+        dest = CACHE / _slug(source)
+        origin = source
+    if is_prepared(dest):
+        return dest
+    from .prepare import prepare
+
+    out.print(f"[dim]preparing {source} -> {dest}[/dim]")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    prepare(str(origin), dest, quant=quant)
+    return dest
+
+
+def parse_bytes(text: str) -> int:
+    match = re.fullmatch(r"(\d+(?:\.\d+)?)\s*([kmgt]?b)?", str(text).strip().lower())
+    if not match:
+        raise argparse.ArgumentTypeError(f"not a size: {text!r} (try 512MB or 1.5GB)")
+    number = float(match.group(1))
+    unit = match.group(2) or "b"
+    scale = {"b": 1, "kb": 1024, "mb": 1024**2, "gb": 1024**3, "tb": 1024**4}[unit]
+    return int(number * scale)
+
+
+def _slug(text: str) -> str:
+    return re.sub(r"[^A-Za-z0-9._-]+", "-", text).strip("-") or "model"
+
+
+if __name__ == "__main__":
+    sys.exit(main())

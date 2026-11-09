@@ -1,0 +1,10 @@
+# Runtime dependencies. Torch wheels come from PyPI (CUDA, where published)
+# or from the CPU index documented in the README.
+torch>=2.2
+transformers>=4.44,<5
+safetensors>=0.4
+huggingface_hub>=0.23
+rich>=13
+psutil>=5.9
+numpy>=1.24
+matplotlib>=3.8

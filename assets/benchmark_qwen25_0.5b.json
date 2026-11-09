@@ -1,0 +1,90 @@
+{
+  "model": "Qwen/Qwen2.5-0.5B-Instruct",
+  "source": "/home/ubuntu/.cache/huggingface/hub/models--Qwen--Qwen2.5-0.5B-Instruct/snapshots/7ae557604adf67be50417f59c2c2f167def9a775",
+  "prepared": ".cache/flowllm-bench/Qwen-Qwen2.5-0.5B-Instruct",
+  "prompt": "Explain what a transformer layer does in two short sentences.",
+  "max_new_tokens": 24,
+  "decoding": "greedy",
+  "dtype": "float16",
+  "warmup_new_tokens": 1,
+  "stream_ram_bytes": 444629491,
+  "hardware": "Intel(R) Xeon(R) Processor \u00b7 15.6 GB RAM \u00b7 CPU only",
+  "processor": "Intel(R) Xeon(R) Processor",
+  "ram_total_bytes": 16780623872,
+  "backend": "cpu",
+    "versions": {
+    "python": "3.12.3",
+    "torch": "2.15.0+cpu",
+    "transformers": "4.57.6",
+    "airllm": "4.0.0"
+  },
+  "notes": [
+    "One run per backend, after a one-token warmup in the same process. The OS page cache was warm.",
+    "transformers and both flowllm runs used float16 weights and eager attention. Greedy completions matched.",
+    "AirLLM 4.0.0 from_pretrained did not accept a dtype argument (see airllm_kwargs), so it kept the checkpoint default, which is bfloat16 in config.json."
+  ],
+  "runs": [
+    {
+      "seconds": 1.8544860060001156,
+      "ttft_seconds": 0.0941735010001139,
+      "tokens_per_second": 13.065861848206309,
+      "new_tokens": 24,
+      "text": " A transformer layer is an advanced neural network architecture that combines multiple layers of convolutional and pooling operations to perform complex image processing",
+      "peak_rss_bytes": 2403897344,
+      "dtype": "float16",
+      "status": "ok",
+      "name": "transformers"
+    },
+    {
+      "tokens_per_second": 14.746399537682366,
+      "ttft_seconds": 0.07637230199998157,
+      "seconds": 1.6360750579999603,
+      "new_tokens": 24,
+      "text": " A transformer layer is an advanced neural network architecture that combines multiple layers of convolutional and pooling operations to perform complex image processing",
+      "disk_loads": 0,
+      "disk_bytes": 0,
+      "peak_rss_bytes": 1481306112,
+      "dtype": "float16",
+      "pinned": {
+        "vram": 0,
+        "ram": 26,
+        "disk": 0
+      },
+      "status": "ok",
+      "name": "flowllm"
+    },
+    {
+      "tokens_per_second": 10.332383746537193,
+      "ttft_seconds": 0.10184057100013888,
+      "seconds": 2.3278515829999833,
+      "new_tokens": 24,
+      "text": " A transformer layer is an advanced neural network architecture that combines multiple layers of convolutional and pooling operations to perform complex image processing",
+      "disk_loads": 456,
+      "disk_bytes": 13600094208,
+      "peak_rss_bytes": 944943104,
+      "dtype": "float16",
+      "pinned": {
+        "vram": 0,
+        "ram": 7,
+        "disk": 19
+      },
+      "status": "ok",
+      "name": "flowllm-stream"
+    },
+    {
+      "seconds": 56.24802247799994,
+      "ttft_seconds": 2.5383769109998866,
+      "tokens_per_second": 0.4282284821877789,
+      "new_tokens": 24,
+      "text": " A transformer layer is an intermediate layer between the input and output layers of a neural network, used to perform non-linear transformations",
+      "peak_rss_bytes": 766222336,
+      "dtype": "checkpoint-default",
+      "airllm_kwargs": {
+        "device": "cpu",
+        "prefetching": "True"
+      },
+      "status": "ok",
+      "name": "airllm"
+    }
+  ]
+}
