@@ -11,11 +11,14 @@ from __future__ import annotations
 
 import os
 import shutil
+import time
 
 import torch
 import torch.nn.functional as F
 
+from .mps_gemv import gemv as mps_gemv
 from .native import gemv as cpu_gemv
+from .profile_clock import add_time
 from .quant import dequantize_tensor
 
 _CUDA = None
@@ -33,18 +36,43 @@ def int_linear(x: torch.Tensor, packed: torch.Tensor, scale: torch.Tensor, meta:
 
 
 def _dispatch(flat: torch.Tensor, packed: torch.Tensor, scale: torch.Tensor, meta: dict) -> torch.Tensor:
-    # MPS inference does not use the scalar Metal GEMV. That shader's grid
-    # follows the first buffer (the activation, length K) so rows past K stay
-    # uninitialized, and Apple's char is unsigned so int8 codes come out
-    # wrong. Dequantizing into the activation dtype matches a resident layer.
-    if flat.shape[0] > 48 or flat.device.type == "mps":
+    # Prefill is wide enough that a GEMM wins. Decode stays packed.
+    # The Metal GEMV writes every output row (y is the first buffer) and
+    # reads int8 as signed char. A previous shader did neither, which is
+    # why a streamed 7B was garbage or NaN.
+    if flat.shape[0] > 48:
         return _dequant_linear(flat, packed, scale, meta)
+    if flat.device.type == "mps":
+        started = time.perf_counter()
+        flat_d, packed_d, scale_d = _resident(flat, packed, scale)
+        add_time("copy", time.perf_counter() - started)
+        started = time.perf_counter()
+        got = mps_gemv(flat_d, packed_d, scale_d, meta)
+        add_time("matmul", time.perf_counter() - started)
+        if got is not None:
+            return got
+        return _dequant_linear(flat_d, packed_d, scale_d, meta)
     if flat.device.type == "cuda":
         got = _cuda_gemv(flat, packed, scale, meta)
         if got is not None:
             return got
         return _dequant_linear(flat, packed, scale, meta)
-    return cpu_gemv(flat, packed, scale, meta)
+    started = time.perf_counter()
+    out = cpu_gemv(flat, packed, scale, meta)
+    add_time("matmul", time.perf_counter() - started)
+    return out
+
+
+def _resident(flat, packed, scale):
+    """Skip the copy when the packed matrix is already on the compute device."""
+    device = flat.device
+    if packed.device == device and scale.device == device and flat.is_contiguous():
+        return flat, packed, scale
+    return (
+        flat if flat.device == device else flat.to(device),
+        packed if packed.device == device else packed.to(device).contiguous(),
+        scale if scale.device == device else scale.to(device),
+    )
 
 
 def _to(flat, packed, scale, device):
@@ -53,9 +81,14 @@ def _to(flat, packed, scale, device):
 
 def _dequant_linear(flat, packed, scale, meta):
     dtype = flat.dtype if flat.is_floating_point() else torch.float32
+    started = time.perf_counter()
     weight = dequantize_tensor(packed, scale, meta, dtype=dtype)
     weight = weight.to(device=flat.device, dtype=dtype).contiguous()
-    return F.linear(flat.to(dtype=dtype).contiguous(), weight)
+    add_time("dequant", time.perf_counter() - started)
+    started = time.perf_counter()
+    out = F.linear(flat.to(dtype=dtype).contiguous(), weight)
+    add_time("matmul", time.perf_counter() - started)
+    return out
 
 
 def _cuda_gemv(flat, packed, scale, meta):

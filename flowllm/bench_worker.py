@@ -133,6 +133,11 @@ def run_flowllm(args) -> dict:
             else None
         ),
         "predictor_disabled": bool(getattr(engine, "predictor_disabled", False)),
+        "profile_seconds": {key: float(value) for key, value in engine.stats.profile_s.items()},
+        "profile_per_token": {
+            key: float(value) / max(generated.new_tokens, 1)
+            for key, value in engine.stats.profile_s.items()
+        },
     }
 
 

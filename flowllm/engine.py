@@ -26,6 +26,7 @@ from .predictor import (
     swiglu,
 )
 from .prefetch import Prefetcher
+from .profile_clock import add_time, use_profile
 from .store import ShardStore, read_raw
 from .weights import assign_tensors, release_keys, revive_rope
 
@@ -39,6 +40,10 @@ class RuntimeStats:
     neuron_fraction: list[float] = field(default_factory=list)
     mlp_cosine: list[float] = field(default_factory=list)
     bundle_reads: int = 0
+    profile_s: dict[str, float] = field(default_factory=lambda: {"read": 0.0, "copy": 0.0, "dequant": 0.0, "matmul": 0.0})
+
+    def add_time(self, kind: str, seconds: float) -> None:
+        self.profile_s[kind] = self.profile_s.get(kind, 0.0) + float(seconds)
 
     def note_expert(self, layer: int, expert: int) -> None:
         self.experts_ran += 1
@@ -53,6 +58,7 @@ class RuntimeStats:
         self.neuron_fraction.clear()
         self.mlp_cosine.clear()
         self.bundle_reads = 0
+        self.profile_s = {"read": 0.0, "copy": 0.0, "dequant": 0.0, "matmul": 0.0}
 
 
 @dataclass
@@ -160,7 +166,9 @@ class FlowLLM:
         self.device = torch.device(self.hardware.device)
         self.dtype = parse_dtype(dtype) if dtype else default_compute_dtype(self.hardware)
         # Packed cost has to be known before the planner runs.
-        self.packed_compute = bool(self.manifest.quant) and self.device.type == "cpu"
+        # CPU uses the native GEMV. MPS keeps the packed bytes on device and
+        # uses the Metal GEMV, so the planner must price the file, not bf16.
+        self.packed_compute = bool(self.manifest.quant) and self.device.type in {"cpu", "mps"}
         if low_memory and max_resident_layers is None:
             max_resident_layers = 0
         if low_memory and kv_bits == 16:
@@ -213,9 +221,8 @@ class FlowLLM:
         self.attn_implementation = getattr(self.model, "_flow_attn", attn_implementation)
         self.model.eval()
         self.packed_embed = None
-        # On CPU a packed GEMV matches float16 GEMM and never writes W.
-        # Other devices expand a resident matrix once; streamed layers still
-        # go through int_linear, which dequantizes onto that device.
+        # Packed weights stay packed. CPU multiplies them in the native GEMV.
+        # MPS multiplies them in the Metal GEMV. CUDA still expands once.
         if self.packed_compute:
             self._install_packed_io()
         install_moe(self.model, self)
@@ -232,6 +239,9 @@ class FlowLLM:
 
     # -- memory movement --------------------------------------------------
     def _shard_cost(self, shard) -> int:
+        path = self.directory / shard.file
+        if self.packed_compute and path.is_file():
+            return path.stat().st_size
         if self.manifest.quant == "int4" and shard.kind in {"embed", "head"}:
             return packed_bytes(shard.numel, "int8")
         if self.packed_compute:
@@ -257,6 +267,8 @@ class FlowLLM:
             padding_idx=padding,
         )
         self.model.model.embed_tokens = packed
+        if self.device.type != "cpu":
+            packed.to(self.device)
         if self.manifest.tie_word_embeddings:
             self.model.lm_head = PackedLMHead(packed)
         self.packed_embed = packed
@@ -290,6 +302,7 @@ class FlowLLM:
         from .store import read_raw
 
         tensors, meta = read_raw(self.directory / shard.file)
+        tensors = self._on_device(tensors)
         plain = {
             key: value
             for key, value in tensors.items()
@@ -337,12 +350,22 @@ class FlowLLM:
 
         return hook
 
+    def _on_device(self, tensors: dict) -> dict:
+        """Move a packed shard onto the compute device once. Counts as a copy."""
+        started = time.perf_counter()
+        moved = {}
+        for key, value in tensors.items():
+            if torch.is_tensor(value) and value.device.type != self.device.type:
+                moved[key] = value.to(self.device).contiguous()
+            else:
+                moved[key] = value
+        self.stats.add_time("copy", time.perf_counter() - started)
+        return moved
+
     def _load_for_prefetch(self, name: str):
-        # Packed GEMV is the CPU kernel. On MPS the same bytes were being
-        # handed to a shader that mis-read signed int8 and did not cover
-        # every output row, so a streamed 7B produced garbage or NaNs while
-        # a fully resident run (plain dequant + GEMM) was fine. MPS and CUDA
-        # dequantize into the compute dtype and use the framework matmul.
+        # Packed bytes, not a bf16 expansion. The Metal GEMV reads them on
+        # device. CUDA still dequantizes; its packed kernel is opt-in.
+        started = time.perf_counter()
         if self.packed_compute and self.manifest.quant and self.plan.placement(name) == "disk":
             from .store import read_raw
 
@@ -352,8 +375,12 @@ class FlowLLM:
             advise_sequential(path)
             with self.store._lock:
                 self.store.loads += 1
-            return read_raw(path)
-        return self.store.load(name, dtype=self.dtype)
+            loaded = read_raw(path)
+            self.stats.add_time("read", time.perf_counter() - started)
+            return loaded
+        loaded = self.store.load(name, dtype=self.dtype)
+        self.stats.add_time("read", time.perf_counter() - started)
+        return loaded
 
     def _ensure_layer(self, name: str, module) -> None:
         where = self.plan.placement(name)
@@ -361,6 +388,7 @@ class FlowLLM:
             loaded = self.layer_prefetch.take(name)
             if isinstance(loaded, tuple):
                 tensors, meta = loaded
+                tensors = self._on_device(tensors)
                 plain = {
                     key: value
                     for key, value in tensors.items()
@@ -418,6 +446,7 @@ class FlowLLM:
         loaded = loader.take(name)
         if isinstance(loaded, tuple):
             tensors, meta = loaded
+            tensors = self._on_device(tensors)
             plain = {
                 key: value
                 for key, value in tensors.items()
@@ -558,14 +587,15 @@ class FlowLLM:
         timer = _FirstToken(self.device)
         sync_device(self.device)
         started = time.perf_counter()
-        sequences = self._run_generate(
-            ids,
-            max_new_tokens=max_new_tokens,
-            temperature=temperature,
-            top_p=top_p,
-            timer=timer,
-            stream=stream,
-        )
+        with use_profile(self.stats.profile_s):
+            sequences = self._run_generate(
+                ids,
+                max_new_tokens=max_new_tokens,
+                temperature=temperature,
+                top_p=top_p,
+                timer=timer,
+                stream=stream,
+            )
         if stream:
             return sequences
         sync_device(self.device)
