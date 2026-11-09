@@ -216,6 +216,9 @@ def _aggregate(name: str, samples: list[dict]) -> dict:
     summary["predictor_disabled"] = ok[-1].get("predictor_disabled")
     summary["profile_seconds"] = ok[-1].get("profile_seconds")
     summary["profile_per_token"] = ok[-1].get("profile_per_token")
+    for key in ("pin_budget_bytes", "weight_bytes", "ram_free_bytes", "reclaimable_bytes", "mps_allocated_bytes"):
+        if ok[-1].get(key) is not None:
+            summary[key] = ok[-1].get(key)
     return summary
 
 

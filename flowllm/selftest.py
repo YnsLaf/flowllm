@@ -10,11 +10,14 @@ from __future__ import annotations
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
 import threading
 import time
+import urllib.error
+import urllib.request
 import zipfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -274,10 +277,12 @@ def run_suite(
                 out.print(f"[{WARN}]7B prepare loads the float16 weights. Close other large apps. A 16 GB Mac will swap.[/]")
             log(f"\n[{ACCENT}]{job.name}[/]  {job.model_id}  quant {job.quant or 'fp16'}")
             if job.external:
+                work.idle()
                 steps.append(_guard(f"compare {job.name}", lambda job=job: _compare(job), log))
                 _save(folder, report, steps)
                 continue
             if job.airllm:
+                work.idle()
                 steps.append(_guard(f"bench {job.name}", lambda job=job: _bench_air(job, repeats, folder, bench_fn), log))
                 _save(folder, report, steps)
                 continue
@@ -294,6 +299,7 @@ def run_suite(
                 steps.append({"name": f"bench {job.name}", "status": "skipped", "reason": "prepare did not finish"})
                 _save(folder, report, steps)
                 continue
+            work.idle()
             steps.append(
                 _guard(
                     f"bench {job.name}",
@@ -302,6 +308,7 @@ def run_suite(
                 )
             )
             if job.reference:
+                work.idle()
                 ref_dir = model_dir(cache, _job_named(jobs, job.reference))
                 steps.append(
                     _guard(
@@ -413,6 +420,16 @@ def write_summary(folder: Path, report: dict) -> Path:
                     f"{key} {_num(per_token.get(key))}s" for key in ("read", "copy", "dequant", "matmul")
                 )
                 lines.append(f"- per token: {bits}")
+            for label, key in (
+                ("pin budget", "pin_budget_bytes"),
+                ("weights", "weight_bytes"),
+                ("free at plan", "ram_free_bytes"),
+                ("reclaimable", "reclaimable_bytes"),
+                ("mps allocated", "mps_allocated_bytes"),
+            ):
+                value = bench.get(key)
+                if isinstance(value, int) and (value > 0 or key in {"pin_budget_bytes", "weight_bytes", "ram_free_bytes"}):
+                    lines.append(f"- {label}: {format_bytes(value)}")
         if step.get("cosine") is not None:
             lines += [
                 "",
@@ -433,68 +450,112 @@ def write_summary(folder: Path, report: dict) -> Path:
 
 
 class _WorkBar:
-    """One progress line for downloads and per-layer prepare. Quiet when piped."""
+    """Download bytes only while a download is running. Memory is a text line.
+
+    One shared task with a byte column prints ``0/? bytes`` for the whole
+    benchmark, because that task's total stays unknown.
+    """
 
     def __init__(self, out):
         self.out = out
         self.tty = bool(getattr(getattr(out, "file", None), "isatty", lambda: False)())
-        self.progress = None
-        self.task = None
+        self.status = None
+        self.status_task = None
+        self.dl = None
+        self.dl_task = None
+        self.download_active = False
         self._last_print = 0.0
         if not self.tty:
+            return
+        from rich.progress import Progress, SpinnerColumn, TextColumn, TimeElapsedColumn
+
+        self.status = Progress(
+            SpinnerColumn(style=ACCENT),
+            TextColumn("{task.description}"),
+            TimeElapsedColumn(),
+            console=out,
+            transient=False,
+        )
+        self.status_task = self.status.add_task("starting", total=None)
+        self.status.start()
+
+    def download(self, desc, done, total) -> None:
+        self.download_active = True
+        if not self.tty:
+            self._print(desc or "download", done, total)
+            return
+        self._ensure_download()
+        self.dl.update(
+            self.dl_task,
+            description=str(desc or "download")[:48],
+            completed=done or 0,
+            total=total,
+            visible=True,
+        )
+
+    def shard(self, index, total, name) -> None:
+        self.idle()
+        text = f"{name}  {index}/{total}" if total else str(name)
+        self._status(text)
+
+    def memory(self, text: str) -> None:
+        # Do not touch the download task. An idle byte column is the "0/?" line.
+        self._status(text)
+
+    def idle(self) -> None:
+        self.download_active = False
+        if self.dl is not None:
+            self.dl.stop()
+            self.dl = None
+            self.dl_task = None
+
+    def _ensure_download(self) -> None:
+        if self.dl is not None:
             return
         from rich.progress import (
             BarColumn,
             DownloadColumn,
             Progress,
-            SpinnerColumn,
             TextColumn,
-            TimeElapsedColumn,
             TimeRemainingColumn,
             TransferSpeedColumn,
         )
 
-        self.progress = Progress(
-            SpinnerColumn(style=ACCENT),
+        self.dl = Progress(
             TextColumn("{task.description}"),
             BarColumn(bar_width=28),
             DownloadColumn(),
             TransferSpeedColumn(),
             TimeRemainingColumn(),
-            TimeElapsedColumn(),
-            console=out,
+            console=self.out,
             transient=False,
         )
-        self.task = self.progress.add_task("working", total=None)
-        self.progress.start()
+        self.dl_task = self.dl.add_task("download", total=None, visible=False)
+        self.dl.start()
 
-    def download(self, desc, done, total) -> None:
-        self._update(desc or "download", done, total)
-
-    def shard(self, index, total, name) -> None:
-        self._update(name, index, total)
-
-    def memory(self, text: str) -> None:
-        if self.progress is not None and self.task is not None:
-            # Keep the work description; the memory line is a second task.
-            pass
-        self._memory = text
-
-    def _update(self, desc, done, total) -> None:
-        if self.progress is not None and self.task is not None:
-            self.progress.update(self.task, description=str(desc)[:48], completed=done or 0, total=total)
+    def _status(self, text: str) -> None:
+        if self.status is not None and self.status_task is not None:
+            self.status.update(self.status_task, description=str(text)[:80])
             return
+        self._print(text, None, None)
+
+    def _print(self, desc, done, total) -> None:
         now = time.perf_counter()
         if now - self._last_print < 1.5:
             return
         self._last_print = now
         if total:
             self.out.print(f"[dim]{desc}  {done}/{total}[/dim]")
+        elif desc:
+            self.out.print(f"[dim]{desc}[/dim]")
 
     def close(self) -> None:
-        if self.progress is not None:
-            self.progress.stop()
-            self.progress = None
+        if self.dl is not None:
+            self.dl.stop()
+            self.dl = None
+        if self.status is not None:
+            self.status.stop()
+            self.status = None
 
 
 def _memory_line(work: _WorkBar, stop: threading.Event) -> None:
@@ -510,8 +571,8 @@ def _memory_line(work: _WorkBar, stop: threading.Event) -> None:
             bits.append(f"swap {format_bytes(used)}")
         if isinstance(avail, int):
             bits.append(f"free {format_bytes(avail)}")
-        if bits and work.progress is not None and work.task is not None:
-            work.progress.update(work.task, description="  ".join(bits)[:48])
+        if bits:
+            work.memory("  ".join(bits))
 
 
 def _print_plan(out, jobs: list[Job], quick: bool, repeats: int, tools: dict | None = None, compare: bool = False) -> None:
@@ -684,11 +745,15 @@ def _default_quality(reference: Path, candidate: Path, prompt: str, low_memory: 
     }
 
 
-# Official Qwen GGUF repos. Q4_K_M is the usual llama.cpp default.
+# The official Qwen repo splits Q4_K_M into
+# qwen2.5-7b-instruct-q4_k_m-00001-of-00002.gguf and a second shard.
+# llama-cli can load the first shard, but only if both files are present.
+# bartowski publishes one file, which is what we download.
 _GGUF = {
-    "0.5b": ("Qwen/Qwen2.5-0.5B-Instruct-GGUF", "qwen2.5-0.5b-instruct-q4_k_m.gguf", "about 0.4 GB"),
-    "7b": ("Qwen/Qwen2.5-7B-Instruct-GGUF", "qwen2.5-7b-instruct-q4_k_m.gguf", "about 4.7 GB"),
+    "0.5b": ("bartowski/Qwen2.5-0.5B-Instruct-GGUF", "Qwen2.5-0.5B-Instruct-Q4_K_M.gguf", "about 0.4 GB"),
+    "7b": ("bartowski/Qwen2.5-7B-Instruct-GGUF", "Qwen2.5-7B-Instruct-Q4_K_M.gguf", "about 4.7 GB"),
 }
+_ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 _OLLAMA = {"0.5b": ("qwen2.5:0.5b", "about 0.4 GB"), "7b": ("qwen2.5:7b", "about 4.7 GB")}
 
 
@@ -710,8 +775,8 @@ def _compare(job: Job) -> dict:
             tag, size = job.pull, _OLLAMA["7b" if job.pull.endswith("7b") else "0.5b"][1]
         listed = _capture([binary, "list"], timeout=30) or ""
         if tag not in listed:
-            return _pull_and_run_ollama(binary, tag, size)
-        return _run_ollama(binary, tag)
+            return _pull_and_run_ollama(binary, tag, size, job.tokens)
+        return _run_ollama(binary, tag, job.tokens)
     binary = shutil.which("llama-cli") or shutil.which("llama-completion")
     if not binary:
         return {"status": "skipped", "reason": "llama-cli is not on PATH"}
@@ -723,37 +788,111 @@ def _compare(job: Job) -> dict:
     if not model:
         return {"status": "failed", "reason": f"could not download {repo}/{filename} ({size})"}
     started = time.perf_counter()
-    text = _capture([binary, "-m", model, "-p", PROMPT, "-n", str(job.tokens), "--no-display-prompt"], timeout=600)
+    text = _capture(
+        [binary, "-m", model, "-p", PROMPT, "-n", str(job.tokens), "--no-display-prompt"],
+        timeout=600,
+    )
+    elapsed = time.perf_counter() - started
+    clean = _strip_ansi(text or "")
+    tok_s, ttft = parse_llama_timings(clean)
     return {
         "status": "ok" if text else "failed",
-        "seconds": time.perf_counter() - started,
-        "text": (text or "")[:400],
+        "seconds": elapsed,
+        "text": clean[:400],
         "model": model,
         "reason": None if text else "llama-cli produced no output",
-        "bench": {"status": "ok" if text else "failed", "text": (text or "")[:200]},
+        "bench": {
+            "status": "ok" if text else "failed",
+            "seconds": elapsed,
+            "text": clean[:200],
+            "tokens_per_second": tok_s,
+            "ttft_seconds": ttft,
+        },
     }
 
 
-def _pull_and_run_ollama(binary: str, tag: str, size: str) -> dict:
+def _pull_and_run_ollama(binary: str, tag: str, size: str, tokens: int) -> dict:
     pulled = _capture([binary, "pull", tag], timeout=1800)
     if pulled is None:
         return {"status": "failed", "reason": f"ollama pull {tag} failed ({size})"}
-    return _run_ollama(binary, tag)
+    return _run_ollama(binary, tag, tokens)
 
 
-def _run_ollama(binary: str, tag: str) -> dict:
+def _run_ollama(binary: str, tag: str, tokens: int) -> dict:
+    # `ollama run` prints ANSI cursor codes, so tok/s never survived the scrape.
+    # /api/generate with stream=false returns eval_count and the two durations.
+    _capture([binary, "list"], timeout=60)
+    host = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434")
+    if not host.startswith("http"):
+        host = "http://" + host
+    body = json.dumps(
+        {"model": tag, "prompt": PROMPT, "stream": False, "options": {"num_predict": int(tokens)}}
+    ).encode()
+    request = urllib.request.Request(
+        host.rstrip("/") + "/api/generate",
+        data=body,
+        headers={"Content-Type": "application/json"},
+    )
     started = time.perf_counter()
-    text = _capture([binary, "run", tag, PROMPT], timeout=600)
+    try:
+        with urllib.request.urlopen(request, timeout=600) as response:
+            payload = json.loads(response.read().decode())
+    except (OSError, urllib.error.URLError, json.JSONDecodeError, TimeoutError) as exc:
+        return {"status": "failed", "reason": f"ollama /api/generate failed ({exc})", "tag": tag}
     elapsed = time.perf_counter() - started
-    if not text:
-        return {"status": "failed", "reason": f"ollama run {tag} produced no output", "tag": tag}
+    tok_s, ttft = ollama_metrics(payload)
+    text = _strip_ansi(str(payload.get("response") or ""))
     return {
         "status": "ok",
         "tag": tag,
         "seconds": elapsed,
         "text": text[:400],
-        "bench": {"status": "ok", "seconds": elapsed, "text": text[:200]},
+        "bench": {
+            "status": "ok",
+            "seconds": elapsed,
+            "text": text[:200],
+            "tokens_per_second": tok_s,
+            "ttft_seconds": ttft,
+        },
     }
+
+
+def ollama_metrics(payload: dict) -> tuple[float | None, float | None]:
+    """tok/s and TTFT from an Ollama `/api/generate` JSON body.
+
+    ``eval_duration`` and ``prompt_eval_duration`` are nanoseconds.
+    """
+    count = payload.get("eval_count")
+    duration = payload.get("eval_duration")
+    prompt = payload.get("prompt_eval_duration")
+    tok_s = None
+    ttft = None
+    if isinstance(count, (int, float)) and isinstance(duration, (int, float)) and duration > 0:
+        tok_s = float(count) / (float(duration) / 1e9)
+    if isinstance(prompt, (int, float)) and prompt > 0:
+        ttft = float(prompt) / 1e9
+    return tok_s, ttft
+
+
+def parse_llama_timings(text: str) -> tuple[float | None, float | None]:
+    """tok/s from the eval line, TTFT from prompt eval time.
+
+    Prompt eval is printed first and also contains "tokens per second" on
+    newer llama.cpp builds, so the generation line has to be matched on its own.
+    """
+    tok_s = None
+    ttft = None
+    match = re.search(r"(?<!prompt )eval time =[^\n]*?([\d.]+)\s+tokens per second", text or "")
+    if match:
+        tok_s = float(match.group(1))
+    prompt = re.search(r"prompt eval time =\s+([\d.]+)\s+ms", text or "")
+    if prompt:
+        ttft = float(prompt.group(1)) / 1000.0
+    return tok_s, ttft
+
+
+def _strip_ansi(text: str) -> str:
+    return _ANSI.sub("", text or "")
 
 
 def _download_gguf(repo: str, filename: str, size: str) -> str | None:
@@ -879,6 +1018,8 @@ def _print_table(out, steps: list[dict]) -> None:
         elif isinstance(bench.get("pinned"), dict):
             place = bench["pinned"]
             note = f"vram {place.get('vram', 0)}  ram {place.get('ram', 0)}  disk {place.get('disk', 0)}"
+            if isinstance(bench.get("pin_budget_bytes"), int) and isinstance(bench.get("weight_bytes"), int):
+                note += f"  budget {format_bytes(bench['pin_budget_bytes'])}  weights {format_bytes(bench['weight_bytes'])}"
         per = bench.get("profile_per_token") or {}
         if per:
             shown = []
@@ -912,7 +1053,7 @@ def _capture(cmd: list[str], timeout: float = 3) -> str | None:
         completed = subprocess.run(cmd, check=False, capture_output=True, text=True, timeout=timeout)
     except (OSError, subprocess.TimeoutExpired):
         return None
-    text = (completed.stdout or completed.stderr or "").strip()
+    text = "\n".join(part for part in (completed.stdout, completed.stderr) if part).strip()
     return text or None
 
 

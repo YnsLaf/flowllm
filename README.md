@@ -170,15 +170,18 @@ bash scripts/mac_bench.sh --quick
 flowllm selftest --airllm
 
 # Ollama and llama-cli are timed automatically when they are on PATH.
-# A missing qwen2.5:7b is pulled, and a Q4_K_M GGUF is downloaded
-# unless FLOWLLM_LLAMA_GGUF is already set. --quick uses the 0.5B tags.
+# A missing qwen2.5:7b is pulled. The GGUF is the single-file
+# bartowski Q4_K_M (the official Qwen file is split into two shards).
+# Set FLOWLLM_LLAMA_GGUF to skip the download. --quick uses the 0.5B tags.
 flowllm selftest
 flowllm selftest --no-compare
 ```
 
 The zip is printed at the end, `~/flowllm-results/mac-<timestamp>.zip`. Inside it: `summary.md`, `results.json`, `environment.json`, `log.txt`, and a chart when a run produced numbers. Prepared weights stay in `~/.cache/flowllm/selftest/` so the zip is not huge.
 
-The plan at the top is an estimate, not a measurement from this VM. The 0.5B trio wants on the order of 4 GB. The full run wants on the order of 30 GB because the 7B download is about 15 GB and prepare writes another copy. 7B prepare holds the float16 weights in RAM. On a 16 GB Mac, quit other large apps before that step; it will swap. Compute dtype is chosen by the machine (bfloat16 on MPS). `mps-check` still compares the Metal int4 GEMV with the CPU reference.
+The plan at the top is an estimate, not a measurement from this VM. The 0.5B trio wants on the order of 4 GB. The full run wants on the order of 30 GB because the 7B download is about 15 GB and prepare writes another copy. 7B prepare holds the float16 weights in RAM. On a 16 GB Mac, quit other large apps before that step; it will swap. Compute dtype is chosen by the machine (bfloat16 on MPS).
+
+`flowllm mps-check` compares the Metal GEMV with dequantize + matmul on MPS for int8 (including negative codes), grouped int4, tall outputs, and the real 7B shapes (`3584x3584`, `18944x3584`, `3584x18944`, `152064x3584`) in bfloat16. A shape that fails is not used for generation. At load, each shape is timed against matmul and the faster correct path is kept. Small resident matrices can be expanded once. A 7B MLP stays packed so the int4 file does not grow back into bf16. The summary records the pin budget, the weight bytes, and the MPS allocation next to peak RSS, because Metal buffers are not all in RSS. Ollama tok/s comes from `POST /api/generate` (`eval_count`, `eval_duration`, `prompt_eval_duration`). llama.cpp tok/s comes from the eval timing line.
 
 Chat on that Mac, if you want it separately:
 
