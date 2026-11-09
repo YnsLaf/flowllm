@@ -1,0 +1,682 @@
+"""One command that prepares, times, and packs a Mac report.
+
+The heavy work is the real models. This module keeps going when one of them
+fails, and it writes the zip even then. A second run skips any directory
+that already has a ``flowllm.json``.
+"""
+
+from __future__ import annotations
+
+import json
+import platform
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import zipfile
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+
+import torch
+
+from .hardware import detect
+from .manifest import is_prepared
+from .ui import ACCENT, WARN, console as make_console, format_bytes, show_banner
+
+PROMPT = "Explain what a transformer layer does in two short sentences."
+SMALL = "Qwen/Qwen2.5-0.5B-Instruct"
+LARGE = "Qwen/Qwen2.5-7B-Instruct"
+# Download plus prepared copies. These are sizes, not measured runtimes.
+QUICK_DISK = 4 * 1024**3
+FULL_DISK = 30 * 1024**3
+
+
+@dataclass(frozen=True)
+class Job:
+    name: str
+    model_id: str
+    quant: str | None
+    tokens: int
+    reference: str | None = None
+    airllm: bool = False
+
+
+def build_jobs(quick: bool, airllm: bool, tokens: int) -> list[Job]:
+    jobs = [
+        Job("0.5b-fp16", SMALL, None, tokens),
+        Job("0.5b-int8", SMALL, "int8", tokens, reference="0.5b-fp16"),
+        Job("0.5b-int4", SMALL, "int4", tokens, reference="0.5b-fp16"),
+    ]
+    if airllm:
+        jobs.append(Job("0.5b-airllm", SMALL, None, tokens, airllm=True))
+    if not quick:
+        jobs.append(Job("7b-int8", LARGE, "int8", min(tokens, 8)))
+        jobs.append(Job("7b-int4", LARGE, "int4", min(tokens, 8), reference="7b-int8"))
+        if airllm:
+            jobs.append(Job("7b-airllm", LARGE, None, min(tokens, 8), airllm=True))
+    return jobs
+
+
+def model_dir(cache: Path, job: Job) -> Path:
+    slug = job.model_id.split("/")[-1]
+    if job.quant:
+        slug = f"{slug}-{job.quant}"
+    return cache / slug
+
+
+def collect_environment() -> dict:
+    """Versions and devices. Native-kernel probing compiles on first use."""
+    hardware = detect()
+    env = {
+        "platform": platform.platform(),
+        "system": platform.system(),
+        "machine": platform.machine(),
+        "python": sys.version.split()[0],
+        "torch": torch.__version__,
+        "processor": hardware.processor,
+        "ram_total_bytes": hardware.ram_total,
+        "ram_free_bytes": hardware.ram_free,
+        "backend": hardware.backend,
+        "device": hardware.device,
+        "unified": hardware.unified,
+        "mps_available": bool(getattr(torch.backends, "mps", None) and torch.backends.mps.is_available()),
+        "compiler": shutil.which("clang++") or shutil.which("g++"),
+    }
+    if platform.system() == "Darwin":
+        env["macos"] = _capture(["sw_vers"])
+        env["chip"] = _capture(["sysctl", "-n", "machdep.cpu.brand_string"])
+    else:
+        env["macos"] = None
+        env["chip"] = hardware.processor
+    try:
+        from .native import backend, isa
+
+        env["native_backend"] = backend()
+        env["native_isa"] = isa()
+    except Exception as exc:
+        env["native_backend"] = "failed"
+        env["native_isa"] = None
+        env["native_error"] = f"{type(exc).__name__}: {exc}"
+    env["pressure"] = read_pressure()
+    return env
+
+
+def read_pressure() -> dict:
+    """Swap and, on macOS, the memory_pressure tool. Missing tools are omitted."""
+    if sys.platform == "darwin":
+        swap_text = _capture(["sysctl", "-n", "vm.swapusage"])
+        return {
+            "source": "sysctl",
+            "swap": swap_text,
+            "swap_used_bytes": _parse_swap_used(swap_text),
+            "memory_pressure": _capture(["memory_pressure"], timeout=5),
+        }
+    info = _meminfo()
+    total = info.get("SwapTotal", 0)
+    free = info.get("SwapFree", 0)
+    payload = {
+        "source": "proc",
+        "swap_total_bytes": total,
+        "swap_free_bytes": free,
+        "swap_used_bytes": max(0, total - free),
+        "mem_available_bytes": info.get("MemAvailable"),
+    }
+    psi = Path("/proc/pressure/memory")
+    if psi.is_file():
+        try:
+            payload["psi"] = psi.read_text(encoding="utf-8").strip()
+        except OSError:
+            pass
+    return payload
+
+
+class PressureMonitor:
+    """Sample swap while a prepare or a benchmark is running."""
+
+    def __init__(self, interval: float = 2.0):
+        self.interval = interval
+        self.samples: list[dict] = []
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def start(self) -> None:
+        self.samples = [read_pressure()]
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._loop, daemon=True)
+        self._thread.start()
+
+    def stop(self) -> dict:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=self.interval + 2)
+        self.samples.append(read_pressure())
+        used = [sample.get("swap_used_bytes") for sample in self.samples]
+        used = [value for value in used if isinstance(value, int)]
+        return {
+            "samples": len(self.samples),
+            "swap_used_start_bytes": used[0] if used else None,
+            "swap_used_end_bytes": used[-1] if used else None,
+            "swap_used_peak_bytes": max(used) if used else None,
+        }
+
+    def _loop(self) -> None:
+        while not self._stop.wait(self.interval):
+            try:
+                self.samples.append(read_pressure())
+            except Exception:
+                return
+
+
+def disk_report(path: Path, quick: bool) -> dict:
+    usage = shutil.disk_usage(path)
+    need = QUICK_DISK if quick else FULL_DISK
+    return {
+        "path": str(path),
+        "free_bytes": usage.free,
+        "need_bytes": need,
+        "tight": usage.free < need,
+    }
+
+
+def run_suite(
+    *,
+    quick: bool = False,
+    airllm: bool = False,
+    repeats: int = 3,
+    tokens: int = 16,
+    dest: Path | None = None,
+    cache: Path | None = None,
+    banner: bool = True,
+    out=None,
+    jobs: list[Job] | None = None,
+    prepare_fn=None,
+    bench_fn=None,
+    quality_fn=None,
+    mps_fn=None,
+    env_fn=None,
+) -> dict:
+    """Run the suite. Injected callables are how the tests avoid downloads."""
+    started = datetime.now(timezone.utc)
+    stamp = started.astimezone().strftime("%Y%m%d-%H%M%S")
+    root = Path(dest) if dest else Path.home() / "flowllm-results"
+    folder = root / f"mac-{stamp}"
+    folder.mkdir(parents=True, exist_ok=True)
+    cache = Path(cache) if cache else Path.home() / ".cache" / "flowllm" / "selftest"
+    cache.mkdir(parents=True, exist_ok=True)
+    out = out or make_console()
+    if banner:
+        show_banner(out, animate=False)
+
+    jobs = jobs if jobs is not None else build_jobs(quick, airllm, tokens)
+    log_path = folder / "log.txt"
+    steps: list[dict] = []
+
+    def log(message: str) -> None:
+        out.print(message)
+        with log_path.open("a", encoding="utf-8") as handle:
+            handle.write(message + "\n")
+
+    report = {
+        "started": started.isoformat(),
+        "quick": quick,
+        "airllm": airllm,
+        "repeats": repeats,
+        "tokens": tokens,
+        "cache": str(cache),
+        "folder": str(folder),
+    }
+    try:
+        _print_plan(out, jobs, quick, repeats)
+        report["environment"] = (env_fn or collect_environment)()
+        (folder / "environment.json").write_text(json.dumps(report["environment"], indent=2) + "\n", encoding="utf-8")
+        _print_environment(out, report["environment"])
+        report["disk"] = disk_report(root, quick)
+        _print_disk(out, report["disk"], quick)
+
+        steps.append(_guard("mps-check", lambda: (mps_fn or _mps)(), log))
+        _save(folder, report, steps)
+
+        for index, job in enumerate(jobs, start=1):
+            if job.model_id == LARGE and (index == 1 or jobs[index - 2].model_id != LARGE):
+                out.print(f"[{WARN}]7B prepare loads the float16 weights. Close other large apps. A 16 GB Mac will swap.[/]")
+            log(f"\n[{ACCENT}]{job.name}[/]  {job.model_id}  quant {job.quant or 'fp16'}")
+            if job.airllm:
+                steps.append(_guard(f"bench {job.name}", lambda job=job: _bench_air(job, repeats, folder, bench_fn), log))
+                _save(folder, report, steps)
+                continue
+            destination = model_dir(cache, job)
+            steps.append(
+                _guard(
+                    f"prepare {job.name}",
+                    lambda job=job, destination=destination: _prepare(job, destination, out, prepare_fn, log),
+                    log,
+                )
+            )
+            _save(folder, report, steps)
+            if not is_prepared(destination):
+                steps.append({"name": f"bench {job.name}", "status": "skipped", "reason": "prepare did not finish"})
+                _save(folder, report, steps)
+                continue
+            steps.append(
+                _guard(
+                    f"bench {job.name}",
+                    lambda job=job, destination=destination: _bench_flow(job, destination, repeats, folder, bench_fn),
+                    log,
+                )
+            )
+            if job.reference:
+                ref_dir = model_dir(cache, _job_named(jobs, job.reference))
+                steps.append(
+                    _guard(
+                        f"quality {job.name}",
+                        lambda job=job, destination=destination, ref_dir=ref_dir: _quality(job, destination, ref_dir, quality_fn),
+                        log,
+                    )
+                )
+            _save(folder, report, steps)
+    except KeyboardInterrupt:
+        report["interrupted"] = True
+        log("\n[dim]stopped, writing what finished[/dim]")
+    finally:
+        report["steps"] = steps
+        report["finished"] = datetime.now(timezone.utc).isoformat()
+        _save(folder, report, steps)
+        summary = write_summary(folder, report)
+        chart = _chart(folder, report)
+        archive = root / f"{folder.name}.zip"
+        report["summary"] = str(summary)
+        report["chart"] = str(chart) if chart else None
+        report["zip"] = str(archive)
+        with summary.open("a", encoding="utf-8") as handle:
+            handle.write(f"\nZip: {archive}\n")
+        _save(folder, report, steps)
+        archive = _zip(folder, archive)
+        report["zip"] = str(archive) if archive else None
+        failed = [step for step in steps if step.get("status") == "failed"]
+        if archive is not None:
+            out.print(f"\n[{ACCENT}]report[/]  {archive}")
+        else:
+            out.print(f"\n[{WARN}]report folder[/]  {folder}")
+        if failed:
+            out.print(f"[{WARN}]{len(failed)} step(s) failed[/]  see summary.md")
+    return report
+
+
+def write_summary(folder: Path, report: dict) -> Path:
+    lines = [
+        "# flowllm Mac report",
+        "",
+        f"Started {report.get('started', '')}.",
+        f"Quick mode: {report.get('quick')}. AirLLM: {report.get('airllm')}.",
+        "",
+        "## Environment",
+        "",
+    ]
+    env = report.get("environment") or {}
+    for key in (
+        "platform",
+        "chip",
+        "macos",
+        "python",
+        "torch",
+        "ram_total_bytes",
+        "ram_free_bytes",
+        "mps_available",
+        "compiler",
+        "native_backend",
+        "native_isa",
+        "backend",
+        "device",
+    ):
+        if key in env:
+            lines.append(f"- {key}: {env.get(key)}")
+    if env.get("native_error"):
+        lines.append(f"- native_error: {env['native_error']}")
+    disk = report.get("disk") or {}
+    if disk:
+        lines += [
+            "",
+            "## Disk",
+            "",
+            f"- free: {disk.get('free_bytes')}",
+            f"- wanted: {disk.get('need_bytes')}",
+            f"- tight: {disk.get('tight')}",
+        ]
+    lines += ["", "## Steps", ""]
+    for step in report.get("steps") or []:
+        lines.append(f"### {step.get('name')}")
+        lines.append("")
+        lines.append(f"status: {step.get('status')}")
+        if step.get("reason"):
+            lines.append(f"")
+            lines.append(step["reason"])
+        if step.get("error"):
+            lines.append("")
+            lines.append("```")
+            lines.append(str(step["error"])[:4000])
+            lines.append("```")
+        bench = step.get("bench")
+        if isinstance(bench, dict) and bench.get("status") == "ok":
+            lines += [
+                "",
+                f"- tok/s: {_num(bench.get('tokens_per_second'))} ± {_num(bench.get('tokens_per_second_std'))}",
+                f"- ttft: {_num(bench.get('ttft_seconds'))} s",
+                f"- peak rss: {bench.get('peak_rss_bytes')}",
+                f"- placement: {bench.get('pinned')}",
+                f"- text: {bench.get('text')}",
+            ]
+        if step.get("cosine") is not None:
+            lines += [
+                "",
+                f"- cosine vs {step.get('reference')}: {step.get('cosine')}",
+                f"- agreement: {step.get('agreement')}",
+                f"- reference text: {step.get('reference_text')}",
+                f"- candidate text: {step.get('text')}",
+            ]
+        pressure = step.get("pressure")
+        if isinstance(pressure, dict):
+            lines.append(f"- swap peak bytes: {pressure.get('swap_used_peak_bytes')}")
+        lines.append("")
+    if report.get("interrupted"):
+        lines += ["The run was interrupted. Prepared models were kept.", ""]
+    path = folder / "summary.md"
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return path
+
+
+def _print_plan(out, jobs: list[Job], quick: bool, repeats: int) -> None:
+    names = ", ".join(job.name for job in jobs)
+    scope = "0.5B only" if quick else "0.5B, then 7B int8 and int4"
+    out.print(f"[{ACCENT}]plan[/]  {scope}")
+    out.print(f"[dim]{names}[/dim]")
+    out.print(
+        f"[dim]{repeats} repeats, greedy. "
+        "The first run is the download and prepare. A later run skips directories that already have flowllm.json.[/dim]"
+    )
+    if quick:
+        out.print("[dim]Disk for the 0.5B trio is on the order of 4 GB. Time is dominated by the first prepare, not the 16-token timings.[/dim]")
+    else:
+        out.print(
+            "[dim]Disk for the full set is on the order of 30 GB: the 7B download is about 15 GB and prepare writes another copy. "
+            "The 7B prepare holds the float16 weights in RAM. On 16 GB that means swap, and it is the long part of the run.[/dim]"
+        )
+
+
+def _print_environment(out, env: dict) -> None:
+    ram = format_bytes(env.get("ram_total_bytes"))
+    out.print(
+        f"[{ACCENT}]machine[/]  {env.get('system')}  {env.get('chip') or env.get('processor')}  {ram}"
+    )
+    out.print(
+        f"[dim]python {env.get('python')}  torch {env.get('torch')}  "
+        f"mps {env.get('mps_available')}  compiler {env.get('compiler') or 'none'}  "
+        f"kernel {env.get('native_backend')} {env.get('native_isa') or ''}[/dim]"
+    )
+
+
+def _print_disk(out, disk: dict, quick: bool) -> None:
+    free = format_bytes(disk.get("free_bytes"))
+    need = format_bytes(disk.get("need_bytes"))
+    if disk.get("tight"):
+        out.print(f"[{WARN}]disk[/]  {free} free, this run wants about {need}.")
+        if not quick:
+            out.print(f"[{WARN}]Free space is tight for 7B. Use --quick, or clear space before the download.[/]")
+    else:
+        out.print(f"[dim]disk {free} free, wanted about {need}[/dim]")
+
+
+def _prepare(job: Job, destination: Path, out, prepare_fn, log) -> dict:
+    if is_prepared(destination):
+        log(f"[dim]already prepared {destination}[/dim]")
+        return {"status": "skipped", "path": str(destination), "reason": "flowllm.json already present"}
+    log(f"preparing -> {destination}")
+    monitor = PressureMonitor()
+    monitor.start()
+    try:
+        fn = prepare_fn or _default_prepare
+        fn(job.model_id, destination, job.quant, out)
+    finally:
+        pressure = monitor.stop()
+    if not is_prepared(destination):
+        raise RuntimeError(f"prepare finished without {destination / 'flowllm.json'}")
+    return {"status": "ok", "path": str(destination), "pressure": pressure}
+
+
+def _default_prepare(model_id: str, destination: Path, quant: str | None, out) -> None:
+    from .prepare import prepare
+
+    prepare(model_id, destination, quant=quant, storage_dtype=torch.float16, console=out)
+
+
+def _bench_flow(job: Job, destination: Path, repeats: int, folder: Path, bench_fn) -> dict:
+    fn = bench_fn or _default_bench
+    monitor = PressureMonitor()
+    monitor.start()
+    try:
+        bench = fn(job, str(destination), repeats, folder)
+    finally:
+        pressure = monitor.stop()
+    if not isinstance(bench, dict):
+        raise RuntimeError("benchmark returned nothing")
+    if bench.get("status") not in (None, "ok"):
+        raise RuntimeError(bench.get("error") or bench.get("status"))
+    return {"status": "ok", "bench": bench, "pressure": pressure, "path": str(destination)}
+
+
+def _bench_air(job: Job, repeats: int, folder: Path, bench_fn) -> dict:
+    try:
+        import airllm  # noqa: F401
+    except Exception as exc:
+        return {"status": "skipped", "reason": f"AirLLM is not importable ({type(exc).__name__}: {exc})"}
+    fn = bench_fn or _default_bench
+    monitor = PressureMonitor()
+    monitor.start()
+    try:
+        bench = fn(job, job.model_id, repeats, folder)
+    finally:
+        pressure = monitor.stop()
+    if bench.get("status") not in (None, "ok"):
+        raise RuntimeError(bench.get("error") or bench.get("status"))
+    return {"status": "ok", "bench": bench, "pressure": pressure}
+
+
+def _default_bench(job: Job, model: str, repeats: int, folder: Path) -> dict:
+    from .benchmark import _repeat
+
+    payload = {"backend": "airllm" if job.airllm else "flowllm", "model": model, "attn": "sdpa"}
+    if not job.airllm:
+        payload["kv_bits"] = "16"
+    # auto lets FlowLLM pick bfloat16 on MPS. AirLLM's loader only understands
+    # the concrete torch names, and it ignores dtype when the API has none.
+    dtype = "float16" if job.airllm else "auto"
+    return _repeat(job.name, sys.executable, payload, PROMPT, job.tokens, dtype, repeats, folder, None)
+
+
+def _quality(job: Job, candidate: Path, reference: Path, quality_fn) -> dict:
+    if not is_prepared(reference):
+        return {"status": "skipped", "reason": f"reference {reference.name} is not prepared"}
+    fn = quality_fn or _default_quality
+    # 7B float16 does not fit a 16 GB machine. The reference there is int8.
+    low_memory = job.model_id == LARGE
+    payload = fn(reference, candidate, PROMPT, low_memory)
+    payload["status"] = payload.get("status", "ok")
+    payload["reference"] = job.reference
+    return payload
+
+
+def _default_quality(reference: Path, candidate: Path, prompt: str, low_memory: bool) -> dict:
+    import torch.nn.functional as F
+
+    from .engine import FlowLLM
+
+    ref = FlowLLM(reference, attn_implementation="sdpa", low_memory=low_memory)
+    try:
+        ids = ref.encode(prompt)
+        with torch.no_grad():
+            ref_logits = ref.model(ids.to(ref.device)).logits[0, -1].float().cpu()
+        ref_gen = ref.generate(input_ids=ids, max_new_tokens=16, temperature=0.0)
+    finally:
+        ref.close()
+    cand = FlowLLM(candidate, attn_implementation="sdpa", low_memory=low_memory)
+    try:
+        with torch.no_grad():
+            cand_logits = cand.model(ids.to(cand.device)).logits[0, -1].float().cpu()
+        cand_gen = cand.generate(input_ids=ids, max_new_tokens=16, temperature=0.0)
+    finally:
+        cand.close()
+    cosine = float(F.cosine_similarity(ref_logits, cand_logits, dim=0))
+    n = min(len(ref_gen.new_token_ids), len(cand_gen.new_token_ids))
+    agreement = sum(a == b for a, b in zip(ref_gen.new_token_ids, cand_gen.new_token_ids)) / n if n else 0.0
+    return {
+        "cosine": cosine,
+        "agreement": agreement,
+        "reference_text": ref_gen.text,
+        "text": cand_gen.text,
+        "low_memory": low_memory,
+    }
+
+
+def _mps() -> dict:
+    from .mps_gemv import check
+
+    return check()
+
+
+def _chart(folder: Path, report: dict):
+    rows = []
+    for step in report.get("steps") or []:
+        bench = step.get("bench")
+        if isinstance(bench, dict) and bench.get("status") == "ok" and bench.get("tokens_per_second") is not None:
+            row = dict(bench)
+            row["name"] = step["name"].replace("bench ", "")
+            rows.append(row)
+    if len(rows) < 1:
+        return None
+    try:
+        from .benchmark import _plot
+    except Exception:
+        return None
+    hardware = ""
+    env = report.get("environment") or {}
+    hardware = " · ".join(
+        str(part)
+        for part in (env.get("chip") or env.get("processor"), format_bytes(env.get("ram_total_bytes")), env.get("backend"))
+        if part
+    )
+    payload = {"model": "flowllm selftest", "max_new_tokens": report.get("tokens") or 16, "hardware": hardware, "runs": rows}
+    try:
+        return _plot(payload, folder / "benchmark.png")
+    except Exception as exc:
+        (folder / "chart_error.txt").write_text(f"{type(exc).__name__}: {exc}\n", encoding="utf-8")
+        return None
+
+
+def _zip(folder: Path, archive: Path) -> Path | None:
+    try:
+        if archive.exists():
+            archive.unlink()
+        with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as handle:
+            for path in folder.rglob("*"):
+                if path.is_file():
+                    handle.write(path, arcname=str(Path(folder.name) / path.relative_to(folder)))
+        return archive
+    except Exception as exc:
+        (folder / "zip_error.txt").write_text(f"{type(exc).__name__}: {exc}\n", encoding="utf-8")
+        return None
+
+
+def _save(folder: Path, report: dict, steps: list[dict]) -> None:
+    payload = dict(report)
+    payload["steps"] = steps
+    (folder / "results.json").write_text(json.dumps(payload, indent=2, default=str) + "\n", encoding="utf-8")
+
+
+def _guard(name: str, fn, log) -> dict:
+    log(f"[{ACCENT}]{name}[/]")
+    try:
+        result = fn() or {}
+        if not isinstance(result, dict):
+            result = {"value": str(result)}
+        result.setdefault("name", name)
+        result.setdefault("status", "ok")
+        if result.get("status") == "failed":
+            log(f"[{WARN}]{result.get('reason') or result.get('error') or 'failed'}[/]")
+        return result
+    except Exception as exc:
+        log(f"[{WARN}]{type(exc).__name__}: {exc}[/]")
+        return {"name": name, "status": "failed", "error": f"{type(exc).__name__}: {exc}"}
+
+
+def _job_named(jobs: list[Job], name: str) -> Job:
+    for job in jobs:
+        if job.name == name:
+            return job
+    raise KeyError(name)
+
+
+def _capture(cmd: list[str], timeout: float = 3) -> str | None:
+    try:
+        completed = subprocess.run(cmd, check=False, capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    text = (completed.stdout or completed.stderr or "").strip()
+    return text or None
+
+
+def _parse_swap_used(text: str | None) -> int | None:
+    if not text:
+        return None
+    # vm.swapusage: total = 1024.00M  used = 12.50M  free = 1011.50M
+    marker = "used ="
+    if marker not in text:
+        return None
+    token = text.split(marker, 1)[1].strip().split()[0]
+    return _size_token(token)
+
+
+def _size_token(token: str) -> int | None:
+    number = ""
+    unit = ""
+    for char in token:
+        if char.isdigit() or char == ".":
+            number += char
+        else:
+            unit += char
+    if not number:
+        return None
+    value = float(number)
+    scale = {"": 1, "K": 1024, "M": 1024**2, "G": 1024**3, "T": 1024**4}.get(unit[:1].upper(), 1)
+    return int(value * scale)
+
+
+def _meminfo() -> dict[str, int]:
+    path = Path("/proc/meminfo")
+    if not path.is_file():
+        return {}
+    found = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if ":" not in line:
+            continue
+        key, rest = line.split(":", 1)
+        parts = rest.split()
+        if not parts:
+            continue
+        try:
+            value = int(parts[0])
+        except ValueError:
+            continue
+        if len(parts) > 1 and parts[1].lower() == "kb":
+            value *= 1024
+        found[key] = value
+    return found
+
+
+def _num(value) -> str:
+    if value is None:
+        return "—"
+    try:
+        return f"{float(value):.3f}"
+    except (TypeError, ValueError):
+        return str(value)

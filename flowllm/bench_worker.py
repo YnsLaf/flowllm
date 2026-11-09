@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import sys
 import time
 import traceback
 from pathlib import Path
@@ -77,9 +78,12 @@ def run_flowllm(args) -> dict:
     from .engine import FlowLLM
 
     max_ram = int(args.max_ram) if args.max_ram else None
+    dtype = None if args.dtype in {"auto", "default"} else args.dtype
+    from .hardware import dtype_name
+
     engine = FlowLLM(
         args.model,
-        dtype=args.dtype,
+        dtype=dtype,
         max_ram_bytes=max_ram,
         max_resident_layers=args.max_layers,
         kv_bits=8 if args.low_memory and args.kv_bits == 16 else args.kv_bits,
@@ -103,7 +107,7 @@ def run_flowllm(args) -> dict:
         "disk_bytes": generated.disk_bytes,
         "peak_rss_bytes": _peak_rss(),
         "new_token_ids": generated.new_token_ids,
-        "dtype": args.dtype,
+        "dtype": dtype_name(engine.dtype),
         "quant": engine.manifest.quant,
         "kv_bits": engine.kv_bits,
         "pinned": engine.plan.counts(),
@@ -209,7 +213,11 @@ def _peak_rss() -> int:
                 return int(line.split()[1]) * 1024
     import resource
 
-    return int(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss) * 1024
+    # Linux reports kilobytes. macOS already reports bytes.
+    rss = int(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
+    if sys.platform == "darwin":
+        return rss
+    return rss * 1024
 
 
 if __name__ == "__main__":
