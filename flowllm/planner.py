@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import re
+import subprocess
+import sys
 from dataclasses import dataclass, field
 
 from .manifest import Shard
@@ -13,8 +16,12 @@ _PRIORITY = {"embed": 0, "norm": 0, "head": 0, "extra": 0, "layer": 1, "expert":
 # Always resident. The embedding also fixes ``module.device``, which
 # ``generate`` uses to place the input ids.
 _FORCED = {"embed", "norm"}
-# Left free on a unified-memory Mac: OS, KV cache, activations.
-UNIFIED_HEADROOM = 2 * 1024**3
+# Left free on a unified-memory Mac after the usable pool is known.
+# The OS reserve is subtracted from the machine total first, so a low
+# "available" reading cannot hide inactive pages, and a high one cannot
+# plan past the RAM the machine actually has.
+UNIFIED_OS_RESERVE = int(2.5 * 1024**3)
+UNIFIED_HEADROOM = 1 * 1024**3
 
 
 @dataclass
@@ -119,6 +126,43 @@ def plan_shards(
     )
 
 
+def unified_pin_budget(total: int, available: int, reclaimable: int = 0) -> int:
+    """Bytes that can be pinned on a unified-memory machine."""
+    usable = max(int(available), int(reclaimable))
+    cap = max(0, int(total) - UNIFIED_OS_RESERVE)
+    usable = min(max(usable, 0), cap)
+    return max(0, usable - UNIFIED_HEADROOM)
+
+
+def parse_vm_stat(text: str) -> int:
+    """Bytes in free + inactive pages. ``0`` when the text is not vm_stat."""
+    page = 4096
+    match = re.search(r"page size of (\d+)", text or "")
+    if match:
+        page = int(match.group(1))
+    total = 0
+    found = False
+    for name in ("free", "inactive"):
+        hit = re.search(rf"Pages {name}:\s+(\d+)", text or "")
+        if hit:
+            found = True
+            total += int(hit.group(1))
+    if not found:
+        return 0
+    return page * total
+
+
+def reclaimable_bytes() -> int:
+    """macOS inactive memory. ``0`` on Linux and when vm_stat cannot be read."""
+    if sys.platform != "darwin":
+        return 0
+    try:
+        out = subprocess.check_output(["vm_stat"], text=True, timeout=2)
+    except (OSError, subprocess.SubprocessError):
+        return 0
+    return parse_vm_stat(out)
+
+
 def budgets_for(
     hardware,
     max_vram_bytes: int | None,
@@ -131,12 +175,13 @@ def budgets_for(
     keep = 1.0 - reserve_ratio
 
     if getattr(hardware, "unified", False) and max_vram_bytes is None and max_ram_bytes is None:
-        # One physical pool, already the free memory psutil just reported.
-        # Two gigabytes stay with macOS, the KV cache, and activations.
-        # The rest is pinned on device. A 25% cut of that free number was
-        # leaving a 4.6 GB int4 model half on disk.
+        # One physical pool. psutil's "available" on macOS ignores a lot of
+        # inactive pages, which left a 4.6 GB int4 model on disk while
+        # several GB were free. vm_stat's free + inactive is the other
+        # reading. The pin budget is the larger of the two, capped by
+        # total minus the OS reserve, then minus 1 GB for KV and activations.
         free = int(max(0, hardware.ram_free))
-        return max(0, free - UNIFIED_HEADROOM), 0
+        return unified_pin_budget(int(hardware.ram_total), free, reclaimable_bytes()), 0
 
     if max_vram_bytes is not None:
         vram = max(0, int(max_vram_bytes))

@@ -207,14 +207,19 @@ def cmd_mps_check(args) -> int:
         out.print("The shader source is still packaged. On a Mac, run this from the venv:")
         out.print("  flowllm mps-check")
         return 0
+    for case in result.get("cases") or []:
+        err = case.get("max_abs_error")
+        err_text = f"{err:.3e}" if isinstance(err, float) else "n/a"
+        color = "green" if case.get("status") == "ok" else "red"
+        out.print(
+            f"[{color}]{case.get('status')}[/]  {case.get('name')}  "
+            f"{case.get('rows')}x{case.get('cols')}  {case.get('dtype')}  max abs {err_text}"
+        )
     if result["status"] != "ok":
         out.print(f"[red]{result.get('reason', 'mps-check failed')}[/]")
+        out.print("[dim]Generation will not use the shader for a shape that failed.[/]")
         return 1
-    out.print(
-        f"max abs error {result['max_abs_error']:.3e}  "
-        f"rows {result['rows']}  group {result['group']}"
-    )
-    out.print("[green]Metal int4 GEMV matches the CPU reference.[/]")
+    out.print("[green]Metal GEMV matches dequantize + matmul on MPS for every generation shape.[/]")
     return 0
 
 

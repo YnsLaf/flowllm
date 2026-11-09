@@ -28,6 +28,18 @@ class _FirstToken(LogitsProcessor):
         return scores
 
 
+def _mps_allocated(device: torch.device) -> int | None:
+    if device.type != "mps":
+        return None
+    current = getattr(torch.mps, "current_allocated_memory", None)
+    if current is None:
+        return None
+    try:
+        return int(current())
+    except Exception:
+        return None
+
+
 def _sync(device: torch.device | None) -> None:
     if device is None:
         return
@@ -112,6 +124,7 @@ def run_flowllm(args) -> dict:
     # One short generate compiles the device kernels. The timed call is the next one.
     engine.generate(prompt=args.prompt, max_new_tokens=max(4, min(8, args.tokens)), temperature=0.0)
     generated = engine.generate(prompt=args.prompt, max_new_tokens=args.tokens, temperature=0.0)
+    mps_allocated = _mps_allocated(engine.device)
     engine.close()
     return {
         "tokens_per_second": generated.tokens_per_second,
@@ -134,6 +147,11 @@ def run_flowllm(args) -> dict:
         ),
         "predictor_disabled": bool(getattr(engine, "predictor_disabled", False)),
         "profile_seconds": {key: float(value) for key, value in engine.stats.profile_s.items()},
+        "pin_budget_bytes": int(getattr(engine, "pin_budget_bytes", 0)),
+        "weight_bytes": int(getattr(engine, "weight_bytes", 0)),
+        "ram_free_bytes": int(getattr(engine, "ram_free_at_plan", 0)),
+        "reclaimable_bytes": int(getattr(engine, "reclaimable_bytes", 0)),
+        "mps_allocated_bytes": mps_allocated,
         "profile_per_token": {
             key: float(value) / max(generated.new_tokens, 1)
             for key, value in engine.stats.profile_s.items()

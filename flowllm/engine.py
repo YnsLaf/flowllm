@@ -15,7 +15,8 @@ from .kv import make_int8_cache
 from .manifest import Manifest, is_prepared
 from .moe import install_moe
 from .packed import PackedEmbedding, PackedLMHead
-from .planner import budgets_for, plan_shards
+from .mps_gemv import Gate
+from .planner import budgets_for, plan_shards, reclaimable_bytes
 from .quant import packed_bytes
 from .sparsity import install_cats
 from .predictor import (
@@ -26,7 +27,7 @@ from .predictor import (
     swiglu,
 )
 from .prefetch import Prefetcher
-from .profile_clock import add_time, use_profile
+from .profile_clock import add_time, sync_device, use_profile
 from .store import ShardStore, read_raw
 from .weights import assign_tensors, release_keys, revive_rope
 
@@ -110,21 +111,6 @@ class _FirstToken(LogitsProcessor):
         return scores
 
 
-def sync_device(device: torch.device | None) -> None:
-    """Wait until queued GPU work has finished. CPU is a no-op.
-
-    Without this, MPS records the moment the kernel was *enqueued*. A
-    time-to-first-token of a few milliseconds was that enqueue, not the
-    result.
-    """
-    if device is None:
-        return
-    if device.type == "cuda" and torch.cuda.is_available():
-        torch.cuda.synchronize(device)
-    elif device.type == "mps" and hasattr(torch, "mps") and hasattr(torch.mps, "synchronize"):
-        torch.mps.synchronize()
-
-
 class FlowLLM:
     """A transformers causal LM whose weights are fetched per the memory plan.
 
@@ -188,6 +174,9 @@ class FlowLLM:
         self.stats = RuntimeStats()
         self._cpu_cache: dict[str, dict[str, torch.Tensor]] = {}
         self._expert_hits: dict[int, list[int]] = {}
+        self._stage_free: list[torch.Tensor] = []
+        self._stage_live: list[torch.Tensor] = []
+        self.gate = Gate()
 
         vram_budget, ram_budget = budgets_for(self.hardware, max_vram_bytes, max_ram_bytes)
         self.plan = plan_shards(
@@ -198,6 +187,12 @@ class FlowLLM:
             max_layers=max_resident_layers,
             cost_of=self._shard_cost,
         )
+        self.pin_budget_bytes = int(self.plan.vram_budget)
+        self.weight_bytes = sum(
+            self._shard_cost(shard) for shard in self.manifest.shards if shard.kind != "expert"
+        )
+        self.ram_free_at_plan = int(self.hardware.ram_free)
+        self.reclaimable_bytes = int(reclaimable_bytes())
         self.store = ShardStore(directory, self.manifest)
         self.layer_prefetch = Prefetcher(self._load_for_prefetch, enabled=prefetch)
         self.expert_prefetch = Prefetcher(self._load_for_prefetch, enabled=prefetch)
@@ -266,6 +261,22 @@ class FlowLLM:
             self.dtype,
             padding_idx=padding,
         )
+        if self.device.type == "mps":
+            mode = self.gate.choose(
+                tensors[key].to(self.device),
+                tensors[key + "__scale"].to(self.device),
+                meta[key],
+                self.dtype,
+                self.device,
+                True,
+            )
+            packed.gemv_mode = mode
+            if mode == "expand":
+                from .quant import dequantize_tensor
+
+                packed.expanded = dequantize_tensor(
+                    tensors[key], tensors[key + "__scale"], meta[key], dtype=self.dtype
+                ).to(device=self.device, dtype=self.dtype)
         self.model.model.embed_tokens = packed
         if self.device.type != "cpu":
             packed.to(self.device)
@@ -297,19 +308,15 @@ class FlowLLM:
             on_step(total, total, "ready")
 
     def _pin_packed(self, shard) -> None:
-        """Keep a resident quantized layer packed and point its linears at the GEMV."""
-        from .qlinear import bind_packed_weights
+        """Resident quantized layer. Shader only if it matched MPS matmul."""
+        from .qlinear import apply_quantized_shard
         from .store import read_raw
 
         tensors, meta = read_raw(self.directory / shard.file)
-        tensors = self._on_device(tensors)
-        plain = {
-            key: value
-            for key, value in tensors.items()
-            if key not in meta and not key.endswith("__scale") and not key.endswith(".neuron_rows")
-        }
-        assign_tensors(self.model, plain, self.device, self.dtype)
-        bind_packed_weights(self.model, tensors, meta)
+        tensors = self._on_device(tensors, pooled=False)
+        apply_quantized_shard(
+            self.model, tensors, meta, self.device, self.dtype, resident=True, gate=self.gate
+        )
 
     def _install_stream_hooks(self) -> None:
         modules = {
@@ -347,20 +354,52 @@ class FlowLLM:
             if keys:
                 release_keys(self.model, keys)
                 module._flow_keys = None
+            # The layer is finished, so its device buffers can be reused.
+            self._recycle_stage()
 
         return hook
 
-    def _on_device(self, tensors: dict) -> dict:
-        """Move a packed shard onto the compute device once. Counts as a copy."""
+    def _on_device(self, tensors: dict, pooled: bool = False) -> dict:
+        """Copy a packed shard into device memory.
+
+        Resident layers own their storage. Streamed layers copy once into a
+        buffer that is reused on the next token, instead of allocating a new
+        MPS tensor per call. The safetensors read stays mmap'd; this is the
+        one device copy, and it is synchronized here so the timer is the
+        copy rather than the previous kernel.
+        """
         started = time.perf_counter()
         moved = {}
+        copied = False
         for key, value in tensors.items():
-            if torch.is_tensor(value) and value.device.type != self.device.type:
-                moved[key] = value.to(self.device).contiguous()
-            else:
+            if not torch.is_tensor(value) or value.device.type == self.device.type:
                 moved[key] = value
+                continue
+            copied = True
+            source = value.detach().contiguous()
+            if pooled:
+                buf = self._take_stage(source)
+                buf.copy_(source, non_blocking=True)
+                moved[key] = buf
+                self._stage_live.append(buf)
+            else:
+                moved[key] = source.to(self.device, non_blocking=True)
+        if copied:
+            sync_device(self.device)
         self.stats.add_time("copy", time.perf_counter() - started)
         return moved
+
+    def _take_stage(self, source: torch.Tensor) -> torch.Tensor:
+        for index, buf in enumerate(self._stage_free):
+            if buf.shape == source.shape and buf.dtype == source.dtype and buf.device == self.device:
+                return self._stage_free.pop(index)
+        return torch.empty(source.shape, dtype=source.dtype, device=self.device)
+
+    def _recycle_stage(self) -> None:
+        if not self._stage_live:
+            return
+        self._stage_free.extend(self._stage_live)
+        self._stage_live = []
 
     def _load_for_prefetch(self, name: str):
         # Packed bytes, not a bf16 expansion. The Metal GEMV reads them on
@@ -388,17 +427,24 @@ class FlowLLM:
             loaded = self.layer_prefetch.take(name)
             if isinstance(loaded, tuple):
                 tensors, meta = loaded
-                tensors = self._on_device(tensors)
-                plain = {
+                tensors = self._on_device(tensors, pooled=True)
+                extra = {
                     key: value
                     for key, value in tensors.items()
                     if key not in meta and not key.endswith("__scale") and not key.endswith(".neuron_rows")
                 }
-                plain = self._without_sparse_mlp(name, plain)
-                module._flow_keys = assign_tensors(self.model, plain, self.device, self.dtype)
-                from .qlinear import bind_packed_weights
+                extra = self._without_sparse_mlp(name, extra)
+                trimmed = dict(extra)
+                for key, value in tensors.items():
+                    if key in meta or key.endswith("__scale") or key.endswith(".neuron_rows"):
+                        trimmed[key] = value
+                from .qlinear import apply_quantized_shard
 
-                module._flow_packed = bind_packed_weights(self.model, tensors, meta)
+                restores, keys = apply_quantized_shard(
+                    self.model, trimmed, meta, self.device, self.dtype, resident=False, gate=self.gate
+                )
+                module._flow_keys = keys
+                module._flow_packed = restores
             else:
                 tensors = self._without_sparse_mlp(name, loaded)
                 module._flow_keys = assign_tensors(self.model, tensors, self.device, self.dtype)
@@ -446,16 +492,12 @@ class FlowLLM:
         loaded = loader.take(name)
         if isinstance(loaded, tuple):
             tensors, meta = loaded
-            tensors = self._on_device(tensors)
-            plain = {
-                key: value
-                for key, value in tensors.items()
-                if key not in meta and not key.endswith("__scale")
-            }
-            assign_tensors(self.model, plain, self.device, self.dtype)
-            from .qlinear import bind_packed_weights
+            tensors = self._on_device(tensors, pooled=False)
+            from .qlinear import apply_quantized_shard
 
-            module._flow_packed = bind_packed_weights(self.model, tensors, meta)
+            module._flow_packed, _keys = apply_quantized_shard(
+                self.model, tensors, meta, self.device, self.dtype, resident=False, gate=self.gate
+            )
         else:
             assign_tensors(self.model, loaded, self.device, self.dtype)
         return True
