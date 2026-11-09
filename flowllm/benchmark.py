@@ -438,6 +438,8 @@ def _run_worker(name, python, payload: dict, prompt, tokens, dtype, out_dir: Pat
         cmd.append("--low-memory")
     if payload.get("kv_bits") is not None:
         cmd.extend(["--kv-bits", str(payload["kv_bits"])])
+    if payload.get("attn"):
+        cmd.extend(["--attn", str(payload["attn"])])
     if payload.get("predictor"):
         cmd.append("--predictor")
         cmd.extend(["--budget", str(payload.get("budget", 0.5))])
@@ -489,6 +491,7 @@ def _plot(payload: dict, path: Path):
         "transformers": "#5C6B73",
         "flowllm": "#0E7C7B",
         "flowllm-fp16": "#0E7C7B",
+        "flowllm-int8": "#3D5A80",
         "flowllm-int4": "#14919B",
         "flowllm-int4-low": "#1A936F",
         "flowllm-int8-low": "#3D5A80",
