@@ -1,0 +1,18 @@
+# Python build and cache files
+__pycache__/
+*.pyc
+*.egg-info/
+build/
+dist/
+
+# local virtual environment and tool caches
+.venv/
+.venv-airllm/
+.pytest_cache/
+.mypy_cache/
+
+# downloaded weights and local prepare outputs
+.cache/
+models/
+*.safetensors
+flowllm.json

@@ -1,0 +1,198 @@
+"""One backend, one process. Writes a JSON result and nothing else to the file."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import time
+import traceback
+from pathlib import Path
+
+import torch
+from transformers import LogitsProcessor, LogitsProcessorList
+
+
+class _FirstToken(LogitsProcessor):
+    def __init__(self):
+        self.when: float | None = None
+        self.steps = 0
+
+    def __call__(self, input_ids, scores):
+        if self.when is None:
+            self.when = time.perf_counter()
+        self.steps += 1
+        return scores
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--backend", required=True, choices=("transformers", "flowllm", "airllm"))
+    parser.add_argument("--model", required=True)
+    parser.add_argument("--prompt", required=True)
+    parser.add_argument("--tokens", type=int, required=True)
+    parser.add_argument("--dtype", default="float16")
+    parser.add_argument("--max-ram", default=None)
+    parser.add_argument("--out", required=True)
+    args = parser.parse_args(argv)
+    torch.set_num_threads(os.cpu_count() or 1)
+    try:
+        if args.backend == "transformers":
+            result = run_transformers(args)
+        elif args.backend == "flowllm":
+            result = run_flowllm(args)
+        else:
+            result = run_airllm(args)
+        result["status"] = "ok"
+    except Exception as exc:
+        result = {
+            "status": "failed",
+            "error": f"{type(exc).__name__}: {exc}\n{traceback.format_exc()[-2000:]}",
+        }
+    result["peak_rss_bytes"] = result.get("peak_rss_bytes", _peak_rss())
+    Path(args.out).write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+    return 0 if result["status"] == "ok" else 1
+
+
+def run_transformers(args) -> dict:
+    from transformers import AutoModelForCausalLM, AutoTokenizer
+
+    dtype = _dtype(args.dtype)
+    tokenizer = AutoTokenizer.from_pretrained(args.model)
+    model = AutoModelForCausalLM.from_pretrained(
+        args.model,
+        torch_dtype=dtype,
+        attn_implementation="eager",
+    )
+    model.eval()
+    ids = _prompt_ids(tokenizer, args.prompt)
+    _warmup_hf(model, ids, tokenizer)
+    return _timed_hf(model, tokenizer, ids, args.tokens, dtype=args.dtype)
+
+
+def run_flowllm(args) -> dict:
+    from .engine import FlowLLM
+
+    max_ram = int(args.max_ram) if args.max_ram else None
+    engine = FlowLLM(
+        args.model,
+        dtype=args.dtype,
+        max_ram_bytes=max_ram,
+        prefetch=True,
+        attn_implementation="eager",
+    )
+    engine.generate(prompt=args.prompt, max_new_tokens=1, temperature=0.0)
+    generated = engine.generate(prompt=args.prompt, max_new_tokens=args.tokens, temperature=0.0)
+    engine.close()
+    return {
+        "tokens_per_second": generated.tokens_per_second,
+        "ttft_seconds": generated.ttft_seconds,
+        "seconds": generated.seconds,
+        "new_tokens": generated.new_tokens,
+        "text": generated.text,
+        "disk_loads": generated.disk_loads,
+        "disk_bytes": generated.disk_bytes,
+        "peak_rss_bytes": _peak_rss(),
+        "dtype": args.dtype,
+        "pinned": engine.plan.counts(),
+    }
+
+
+def run_airllm(args) -> dict:
+    import inspect
+
+    from airllm import AutoModel
+
+    dtype = _dtype(args.dtype)
+    kwargs = {"device": "cpu", "prefetching": True}
+    signature = inspect.signature(AutoModel.from_pretrained)
+    if "dtype" in signature.parameters:
+        kwargs["dtype"] = dtype
+    model = AutoModel.from_pretrained(args.model, **kwargs)
+    tokenizer = model.tokenizer
+    ids = _prompt_ids(tokenizer, args.prompt)
+    _warmup_hf(model, ids, tokenizer)
+    measured = _timed_hf(model, tokenizer, ids, args.tokens)
+    # Only claim a dtype we actually passed. Otherwise the checkpoint default stands.
+    measured["dtype"] = args.dtype if "dtype" in kwargs else "checkpoint-default"
+    measured["airllm_kwargs"] = {key: str(value) for key, value in kwargs.items()}
+    return measured
+
+
+def _warmup_hf(model, ids, tokenizer) -> None:
+    pad, eos = _stops(tokenizer)
+    with torch.no_grad():
+        model.generate(
+            ids,
+            max_new_tokens=1,
+            do_sample=False,
+            use_cache=True,
+            pad_token_id=pad,
+            eos_token_id=eos,
+        )
+
+
+def _timed_hf(model, tokenizer, ids, tokens, dtype=None) -> dict:
+    pad, eos = _stops(tokenizer)
+    timer = _FirstToken()
+    started = time.perf_counter()
+    with torch.no_grad():
+        output = model.generate(
+            ids,
+            max_new_tokens=tokens,
+            do_sample=False,
+            use_cache=True,
+            pad_token_id=pad,
+            eos_token_id=eos,
+            logits_processor=LogitsProcessorList([timer]),
+        )
+    finished = time.perf_counter()
+    row = output[0].detach().cpu().tolist() if hasattr(output, "shape") else output.sequences[0].detach().cpu().tolist()
+    new_ids = row[ids.shape[-1] :]
+    text = tokenizer.decode(new_ids, skip_special_tokens=True)
+    return {
+        **_rates(started, finished, timer.when, len(new_ids)),
+        "new_tokens": len(new_ids),
+        "text": text,
+        "peak_rss_bytes": _peak_rss(),
+        "dtype": dtype,
+    }
+
+
+def _rates(started, finished, first, n_new) -> dict:
+    elapsed = max(finished - started, 1e-9)
+    if first is None:
+        return {"seconds": elapsed, "ttft_seconds": elapsed, "tokens_per_second": n_new / elapsed}
+    ttft = max(first - started, 0.0)
+    decode = max(finished - first, 1e-9)
+    rate = ((n_new - 1) / decode) if n_new > 1 else n_new / elapsed
+    return {"seconds": elapsed, "ttft_seconds": ttft, "tokens_per_second": rate}
+
+
+def _prompt_ids(tokenizer, prompt):
+    return tokenizer(prompt, return_tensors="pt").input_ids
+
+
+def _stops(tokenizer):
+    eos = tokenizer.eos_token_id
+    pad = tokenizer.pad_token_id if tokenizer.pad_token_id is not None else eos
+    return pad, eos
+
+
+def _dtype(name: str) -> torch.dtype:
+    return {"float16": torch.float16, "float32": torch.float32, "bfloat16": torch.bfloat16}[name]
+
+
+def _peak_rss() -> int:
+    status = Path("/proc/self/status")
+    if status.exists():
+        for line in status.read_text(encoding="utf-8").splitlines():
+            if line.startswith("VmHWM:"):
+                return int(line.split()[1]) * 1024
+    import resource
+
+    return int(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss) * 1024
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
