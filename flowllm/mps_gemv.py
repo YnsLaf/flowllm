@@ -14,11 +14,11 @@ SHADER = r"""
 using namespace metal;
 
 kernel void int4_gemv(
+    device float* y,
     device const float* x,
     device const uchar* packed,
     device const float* scale,
     device const float* zero,
-    device float* y,
     constant int& N,
     constant int& K,
     constant int& packed_cols,
@@ -48,15 +48,18 @@ kernel void int4_gemv(
 }
 
 kernel void int8_gemv(
-    device const float* x,
-    device const char* packed,
-    device const float* scale,
     device float* y,
+    device const float* x,
+    device const signed char* packed,
+    device const float* scale,
     constant int& N,
     constant int& K,
     uint row [[thread_position_in_grid]]) {
+    // y is the first buffer so the launch grid covers every output row.
+    // signed char: Apple's plain char is unsigned, which turned negative
+    // int8 weights into large positive codes.
     if (row >= (uint)N) return;
-    device const char* w = packed + row * (uint)K;
+    device const signed char* w = packed + row * (uint)K;
     float acc = 0.f;
     for (int col = 0; col < K; ++col) acc += float(w[col]) * x[col];
     y[row] = acc * scale[row];
@@ -137,7 +140,7 @@ def gemv(inputs: torch.Tensor, packed: torch.Tensor, scale: torch.Tensor, meta: 
         for batch in range(flat.shape[0]):
             y = torch.empty(rows, device=flat.device, dtype=torch.float32)
             lib.int4_gemv(
-                flat[batch], blob, scales, zeros, y,
+                y, flat[batch], blob, scales, zeros,
                 rows, cols, int(blob.shape[-1]), group, int(n_groups),
             )
             pieces.append(y)
@@ -147,7 +150,7 @@ def gemv(inputs: torch.Tensor, packed: torch.Tensor, scale: torch.Tensor, meta: 
         scales = scale.float().contiguous().reshape(-1)
         for batch in range(flat.shape[0]):
             y = torch.empty(rows, device=flat.device, dtype=torch.float32)
-            lib.int8_gemv(flat[batch], blob, scales, y, rows, cols)
+            lib.int8_gemv(y, flat[batch], blob, scales, rows, cols)
             pieces.append(y)
         return torch.stack(pieces, dim=0)
     return None

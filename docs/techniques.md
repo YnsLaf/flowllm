@@ -1,5 +1,22 @@
 # What was measured
 
+## Apple M5, 16 GB, the run before this fix
+
+`flowllm selftest` on macOS 27.0.1, Python 3.12.16, torch 2.15.0, MPS, NEON kernel. Swap stayed under 2 MB, so the machine was not under memory pressure.
+
+Qwen2.5-0.5B fit entirely on device (26 shards in vram). int8 greedy agreement with float16 was 1.0 and the last-token cosine was 0.999. int4 agreement was 0.31 and cosine 0.959, the same quality band as on the Xeon. A fully resident int4 or int8 model dequantizes once and uses the ordinary MPS matmul, and that path was fine. Decode was about 71 tok/s for all three, once the kernels were warm. The earlier quick run's float16 spread (±21 tok/s) was that first-process compile, which is why the benchmark now warms up with a short generate and synchronizes MPS before it reads the clock.
+
+![Apple M5, 0.5B, fully resident](../assets/mac_m5_0.5b.png)
+
+Qwen2.5-7B int8 was split 10 on device, 10 staged, 11 on disk, and the text was garbage (`坳 tô_琛 [ Erectile [ G`) at 0.32 tok/s. int4 on the same placement raised 152064 NaN logits. Streamed quantized layers were going through a Metal GEMV. Two bugs were in that shader: Apple's plain `char` is unsigned, so negative int8 codes became large positive ones, and the launch grid followed the first buffer. That buffer was the activation, length K, so an output taller than K kept uninitialized rows. Those rows are NaNs. A resident model never entered the shader, which is why 0.5B looked healthy.
+
+Streamed MPS layers now dequantize into the activation dtype (bfloat16 on Apple Silicon, not float16) and use the framework matmul, the same math as a pinned layer. The pin budget on unified memory stays on the device instead of keeping a second CPU copy. Timing waits for `torch.mps.synchronize` before it records TTFT, and each benchmark warms up with a short generate so the first repeat is not the kernel compile. This VM cannot rerun the 7B numbers. The next `flowllm selftest` on the Mac is the measurement.
+
+`flowllm tune` still tries a few switches and keeps the fastest one that matches the reference tokens. It has not been run on this Mac. The MLX module only reports whether `mlx` imports. Generation does not dispatch to it.
+
+## Xeon measurements from earlier rounds
+
+
 Hardware for every number below, unless a command is explicitly for a Mac: Intel Xeon, 4 vCPU, 15.6 GB RAM, no GPU. Qwen2.5-0.5B-Instruct unless named otherwise. Greedy. Warm page cache. 9 November 2026.
 
 ## Group-wise int4

@@ -15,9 +15,7 @@ class Hardware:
     """A snapshot of the compute device and the memory around it.
 
     On Apple Silicon, CPU and GPU share one pool (``unified``). The planner
-    splits that pool into an on-device part and a staged part. It does not
-    report the RAM tier as zero, and it does not add the two parts on top of
-    each other.
+    keeps that pin budget on the device. It does not stage a second copy.
     """
 
     backend: str

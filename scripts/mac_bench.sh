@@ -5,6 +5,8 @@
 #   bash scripts/mac_bench.sh --quick
 #   bash scripts/mac_bench.sh --airllm
 #   flowllm selftest --quick
+#   flowllm selftest --compare
+#   bash scripts/mac_bench.sh --compare
 #
 # The same work is `flowllm selftest`. This script only finds that command.
 # The banner clear happens in flowllm, and only when stdout is a terminal.

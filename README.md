@@ -92,7 +92,7 @@ flowllm chat models/qwen
 
 ## How it decides what to load
 
-1. **Hardware.** CUDA, then MPS, then CPU. On Apple Silicon the memory is one pool: the planner splits it into an on-device part and a staged part, and the two add up to that pool instead of both claiming it. Compute there defaults to bfloat16 (float32 if the GPU build cannot do bfloat16). float16 on MPS overflows on deeper models and comes back as NaN logits. On CUDA, VRAM and system RAM are separate budgets. If logits are ever non-finite, generation stops with the device and dtype instead of a raw sampling error.
+1. **Hardware.** CUDA, then MPS, then CPU. On Apple Silicon the memory is one pool, and the pin budget stays on the device. A second CPU copy of the same bytes is not staged. Compute there defaults to bfloat16 (float32 if the GPU build cannot do bfloat16). float16 on MPS overflows on deeper models and comes back as NaN logits. On CUDA, VRAM and system RAM are separate budgets. If logits are ever non-finite, generation stops with the device and dtype instead of a raw sampling error.
 2. **Plan.** Embeddings and the final norm are pinned first. Decoder layers follow, largest first. Experts are last, so when memory runs out the shards we can skip are the ones left on disk. Anything that does not fit is streamed.
 3. **Prefetch.** A single background thread loads the next streamed shard while the current layer runs. A second thread does the same for the next routed expert. One slot is enough: a decoder step only needs the next layer.
 4. **KV cache.** `transformers` runs `generate`. Tokens already produced are not run through the stack again. A decode step sees a sequence length of 1.
@@ -169,6 +169,11 @@ bash scripts/mac_bench.sh --quick
 
 # also time AirLLM, if `import airllm` works in this venv
 flowllm selftest --airllm
+
+# also time Ollama and llama.cpp when they are installed
+# llama.cpp needs FLOWLLM_LLAMA_GGUF=/path/to/model.gguf
+flowllm selftest --compare
+bash scripts/mac_bench.sh --compare
 ```
 
 The zip is printed at the end, `~/flowllm-results/mac-<timestamp>.zip`. Inside it: `summary.md`, `results.json`, `environment.json`, `log.txt`, and a chart when a run produced numbers. Prepared weights stay in `~/.cache/flowllm/selftest/` so the zip is not huge.

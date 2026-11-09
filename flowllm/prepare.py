@@ -27,6 +27,7 @@ def prepare(
     storage_dtype: torch.dtype = torch.float16,
     trust_remote_code: bool = False,
     on_shard=None,
+    on_download=None,
     console=None,
 ) -> Manifest:
     """Write ``out_dir`` and return the manifest.
@@ -43,7 +44,7 @@ def prepare(
 
     from transformers import AutoConfig
 
-    with download_progress(console):
+    with download_progress(console, on_progress=on_download):
         config = AutoConfig.from_pretrained(source, trust_remote_code=trust_remote_code)
         tokenizer = load_tokenizer(source, trust_remote_code=trust_remote_code)
         model = load_causal_lm(source, storage_dtype, trust_remote_code=trust_remote_code)

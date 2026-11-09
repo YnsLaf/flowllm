@@ -8,6 +8,7 @@ that already has a ``flowllm.json``.
 from __future__ import annotations
 
 import json
+import os
 import platform
 import shutil
 import subprocess
@@ -26,6 +27,7 @@ from .manifest import is_prepared
 from .ui import ACCENT, WARN, console as make_console, format_bytes, show_banner
 
 PROMPT = "Explain what a transformer layer does in two short sentences."
+_LOG: dict = {"path": None, "out": None, "download": None, "shard": None}
 SMALL = "Qwen/Qwen2.5-0.5B-Instruct"
 LARGE = "Qwen/Qwen2.5-7B-Instruct"
 # Download plus prepared copies. These are sizes, not measured runtimes.
@@ -41,9 +43,10 @@ class Job:
     tokens: int
     reference: str | None = None
     airllm: bool = False
+    external: str | None = None
 
 
-def build_jobs(quick: bool, airllm: bool, tokens: int) -> list[Job]:
+def build_jobs(quick: bool, airllm: bool, tokens: int, compare: bool = False) -> list[Job]:
     jobs = [
         Job("0.5b-fp16", SMALL, None, tokens),
         Job("0.5b-int8", SMALL, "int8", tokens, reference="0.5b-fp16"),
@@ -56,6 +59,9 @@ def build_jobs(quick: bool, airllm: bool, tokens: int) -> list[Job]:
         jobs.append(Job("7b-int4", LARGE, "int4", min(tokens, 8), reference="7b-int8"))
         if airllm:
             jobs.append(Job("7b-airllm", LARGE, None, min(tokens, 8), airllm=True))
+    if compare:
+        jobs.append(Job("ollama", SMALL, None, min(tokens, 16), external="ollama"))
+        jobs.append(Job("llama.cpp", SMALL, None, min(tokens, 16), external="llama"))
     return jobs
 
 
@@ -90,6 +96,12 @@ def collect_environment() -> dict:
     else:
         env["macos"] = None
         env["chip"] = hardware.processor
+    try:
+        from .backends.mlx import status as mlx_status
+
+        env["mlx"] = mlx_status()
+    except Exception as exc:
+        env["mlx"] = f"unavailable ({type(exc).__name__}: {exc})"
     try:
         from .native import backend, isa
 
@@ -184,6 +196,7 @@ def run_suite(
     *,
     quick: bool = False,
     airllm: bool = False,
+    compare: bool = False,
     repeats: int = 3,
     tokens: int = 16,
     dest: Path | None = None,
@@ -206,11 +219,19 @@ def run_suite(
     cache = Path(cache) if cache else Path.home() / ".cache" / "flowllm" / "selftest"
     cache.mkdir(parents=True, exist_ok=True)
     out = out or make_console()
+    log_path = folder / "log.txt"
+    _LOG["path"] = log_path
+    _LOG["out"] = out
+    work = _WorkBar(out)
+    _LOG["download"] = work.download
+    _LOG["shard"] = work.shard
+    memory_stop = threading.Event()
+    memory_thread = threading.Thread(target=_memory_line, args=(work, memory_stop), daemon=True)
+    memory_thread.start()
     if banner:
         show_banner(out, animate=False)
 
-    jobs = jobs if jobs is not None else build_jobs(quick, airllm, tokens)
-    log_path = folder / "log.txt"
+    jobs = jobs if jobs is not None else build_jobs(quick, airllm, tokens, compare)
     steps: list[dict] = []
 
     def log(message: str) -> None:
@@ -242,6 +263,10 @@ def run_suite(
             if job.model_id == LARGE and (index == 1 or jobs[index - 2].model_id != LARGE):
                 out.print(f"[{WARN}]7B prepare loads the float16 weights. Close other large apps. A 16 GB Mac will swap.[/]")
             log(f"\n[{ACCENT}]{job.name}[/]  {job.model_id}  quant {job.quant or 'fp16'}")
+            if job.external:
+                steps.append(_guard(f"compare {job.name}", lambda job=job: _compare(job), log))
+                _save(folder, report, steps)
+                continue
             if job.airllm:
                 steps.append(_guard(f"bench {job.name}", lambda job=job: _bench_air(job, repeats, folder, bench_fn), log))
                 _save(folder, report, steps)
@@ -294,6 +319,10 @@ def run_suite(
         _save(folder, report, steps)
         archive = _zip(folder, archive)
         report["zip"] = str(archive) if archive else None
+        memory_stop.set()
+        memory_thread.join(timeout=3)
+        work.close()
+        _print_table(out, steps)
         failed = [step for step in steps if step.get("status") == "failed"]
         if archive is not None:
             out.print(f"\n[{ACCENT}]report[/]  {archive}")
@@ -329,6 +358,7 @@ def write_summary(folder: Path, report: dict) -> Path:
         "native_isa",
         "backend",
         "device",
+        "mlx",
     ):
         if key in env:
             lines.append(f"- {key}: {env.get(key)}")
@@ -384,6 +414,88 @@ def write_summary(folder: Path, report: dict) -> Path:
     path = folder / "summary.md"
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return path
+
+
+class _WorkBar:
+    """One progress line for downloads and per-layer prepare. Quiet when piped."""
+
+    def __init__(self, out):
+        self.out = out
+        self.tty = bool(getattr(getattr(out, "file", None), "isatty", lambda: False)())
+        self.progress = None
+        self.task = None
+        self._last_print = 0.0
+        if not self.tty:
+            return
+        from rich.progress import (
+            BarColumn,
+            DownloadColumn,
+            Progress,
+            SpinnerColumn,
+            TextColumn,
+            TimeElapsedColumn,
+            TimeRemainingColumn,
+            TransferSpeedColumn,
+        )
+
+        self.progress = Progress(
+            SpinnerColumn(style=ACCENT),
+            TextColumn("{task.description}"),
+            BarColumn(bar_width=28),
+            DownloadColumn(),
+            TransferSpeedColumn(),
+            TimeRemainingColumn(),
+            TimeElapsedColumn(),
+            console=out,
+            transient=False,
+        )
+        self.task = self.progress.add_task("working", total=None)
+        self.progress.start()
+
+    def download(self, desc, done, total) -> None:
+        self._update(desc or "download", done, total)
+
+    def shard(self, index, total, name) -> None:
+        self._update(name, index, total)
+
+    def memory(self, text: str) -> None:
+        if self.progress is not None and self.task is not None:
+            # Keep the work description; the memory line is a second task.
+            pass
+        self._memory = text
+
+    def _update(self, desc, done, total) -> None:
+        if self.progress is not None and self.task is not None:
+            self.progress.update(self.task, description=str(desc)[:48], completed=done or 0, total=total)
+            return
+        now = time.perf_counter()
+        if now - self._last_print < 1.5:
+            return
+        self._last_print = now
+        if total:
+            self.out.print(f"[dim]{desc}  {done}/{total}[/dim]")
+
+    def close(self) -> None:
+        if self.progress is not None:
+            self.progress.stop()
+            self.progress = None
+
+
+def _memory_line(work: _WorkBar, stop: threading.Event) -> None:
+    while not stop.wait(2.0):
+        try:
+            sample = read_pressure()
+        except Exception:
+            return
+        used = sample.get("swap_used_bytes")
+        avail = sample.get("mem_available_bytes")
+        bits = []
+        if isinstance(used, int):
+            bits.append(f"swap {format_bytes(used)}")
+        if isinstance(avail, int):
+            bits.append(f"free {format_bytes(avail)}")
+        if bits and work.progress is not None and work.task is not None:
+            work.progress.update(work.task, description="  ".join(bits)[:48])
 
 
 def _print_plan(out, jobs: list[Job], quick: bool, repeats: int) -> None:
@@ -447,7 +559,15 @@ def _prepare(job: Job, destination: Path, out, prepare_fn, log) -> dict:
 def _default_prepare(model_id: str, destination: Path, quant: str | None, out) -> None:
     from .prepare import prepare
 
-    prepare(model_id, destination, quant=quant, storage_dtype=torch.float16, console=out)
+    prepare(
+        model_id,
+        destination,
+        quant=quant,
+        storage_dtype=torch.float16,
+        on_shard=_LOG.get("shard"),
+        on_download=_LOG.get("download"),
+        console=None if _LOG.get("download") else out,
+    )
 
 
 def _bench_flow(job: Job, destination: Path, repeats: int, folder: Path, bench_fn) -> dict:
@@ -538,6 +658,37 @@ def _default_quality(reference: Path, candidate: Path, prompt: str, low_memory: 
     }
 
 
+def _compare(job: Job) -> dict:
+    """Optional Ollama / llama.cpp timing. Missing tools are a skip, not a failure."""
+    if job.external == "ollama":
+        if not shutil.which("ollama"):
+            return {"status": "skipped", "reason": "ollama is not on PATH"}
+        listed = _capture(["ollama", "list"], timeout=20) or ""
+        tag = next((line.split()[0] for line in listed.splitlines() if "qwen" in line.lower()), None)
+        if tag is None:
+            return {"status": "skipped", "reason": "ollama is installed, but no qwen model is pulled", "list": listed[:400]}
+        started = time.perf_counter()
+        text = _capture(["ollama", "run", tag, PROMPT], timeout=180)
+        elapsed = time.perf_counter() - started
+        if text is None:
+            return {"status": "failed", "reason": f"ollama run {tag} produced no output"}
+        return {"status": "ok", "tag": tag, "seconds": elapsed, "text": text[:400], "bench": {"status": "ok", "tokens_per_second": None, "text": text[:200]}}
+    if not shutil.which("llama-cli") and not shutil.which("llama-completion"):
+        return {"status": "skipped", "reason": "llama-cli is not on PATH"}
+    model = os.environ.get("FLOWLLM_LLAMA_GGUF")
+    if not model:
+        return {"status": "skipped", "reason": "set FLOWLLM_LLAMA_GGUF to a GGUF file to time llama.cpp"}
+    binary = shutil.which("llama-cli") or shutil.which("llama-completion")
+    started = time.perf_counter()
+    text = _capture([binary, "-m", model, "-p", PROMPT, "-n", str(job.tokens), "--no-display-prompt"], timeout=180)
+    return {
+        "status": "ok" if text else "failed",
+        "seconds": time.perf_counter() - started,
+        "text": (text or "")[:400],
+        "reason": None if text else "llama-cli produced no output",
+    }
+
+
 def _mps() -> dict:
     from .mps_gemv import check
 
@@ -593,7 +744,9 @@ def _save(folder: Path, report: dict, steps: list[dict]) -> None:
     (folder / "results.json").write_text(json.dumps(payload, indent=2, default=str) + "\n", encoding="utf-8")
 
 
-def _guard(name: str, fn, log) -> dict:
+def _guard(name: str, fn, log, log_path: Path | None = None, out=None) -> dict:
+    import traceback
+
     log(f"[{ACCENT}]{name}[/]")
     try:
         result = fn() or {}
@@ -602,11 +755,61 @@ def _guard(name: str, fn, log) -> dict:
         result.setdefault("name", name)
         result.setdefault("status", "ok")
         if result.get("status") == "failed":
-            log(f"[{WARN}]{result.get('reason') or result.get('error') or 'failed'}[/]")
+            _show_failure(out or _LOG.get("out"), log, log_path or _LOG.get("path"), name, result.get("reason") or result.get("error") or "failed", None)
         return result
     except Exception as exc:
-        log(f"[{WARN}]{type(exc).__name__}: {exc}[/]")
+        _show_failure(out or _LOG.get("out"), log, log_path or _LOG.get("path"), name, f"{type(exc).__name__}: {exc}", traceback.format_exc())
         return {"name": name, "status": "failed", "error": f"{type(exc).__name__}: {exc}"}
+
+
+def _show_failure(out, log, log_path, name, short, tb) -> None:
+    from rich.panel import Panel
+
+    if tb and log_path is not None:
+        with log_path.open("a", encoding="utf-8") as handle:
+            handle.write(f"\n{name}\n{tb}\n")
+    if out is not None:
+        out.print(Panel(str(short), title=name, border_style="red"))
+    else:
+        log(f"[{WARN}]{short}[/]")
+
+
+def _print_table(out, steps: list[dict]) -> None:
+    from rich.table import Table
+
+    from .ui import MUTED
+
+    table = Table(title="selftest", header_style=f"bold {ACCENT}", border_style=ACCENT)
+    table.add_column("step")
+    table.add_column("status")
+    table.add_column("tok/s", justify="right")
+    table.add_column("ttft", justify="right")
+    table.add_column("peak", justify="right")
+    table.add_column("note", style=MUTED)
+    for step in steps:
+        bench = step.get("bench") if isinstance(step.get("bench"), dict) else {}
+        rate = bench.get("tokens_per_second")
+        ttft = bench.get("ttft_seconds")
+        rss = bench.get("peak_rss_bytes")
+        note = ""
+        if step.get("cosine") is not None:
+            note = f"cos {step['cosine']:.3f}  agree {step.get('agreement')}"
+        elif step.get("reason"):
+            note = str(step["reason"])[:60]
+        elif step.get("error"):
+            note = str(step["error"])[:60]
+        elif isinstance(bench.get("pinned"), dict):
+            place = bench["pinned"]
+            note = f"vram {place.get('vram', 0)}  ram {place.get('ram', 0)}  disk {place.get('disk', 0)}"
+        table.add_row(
+            str(step.get("name")),
+            str(step.get("status")),
+            f"{rate:.2f}" if isinstance(rate, float) else "—",
+            f"{ttft:.3f}" if isinstance(ttft, float) else "—",
+            format_bytes(rss) if isinstance(rss, (int, float)) else "—",
+            note,
+        )
+    out.print(table)
 
 
 def _job_named(jobs: list[Job], name: str) -> Job:

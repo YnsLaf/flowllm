@@ -51,12 +51,12 @@ def _mps(free_gb: float) -> Hardware:
     )
 
 
-def test_unified_memory_splits_one_pool_into_device_and_staged():
+def test_unified_memory_keeps_the_pool_on_device():
     hardware = _mps(10)
     vram, ram = budgets_for(hardware, None, None, reserve_ratio=0.25)
     pool = int(10 * 1024**3 * 0.75)
-    assert vram > 0 and ram > 0
-    assert vram + ram == pool
+    assert vram == pool
+    assert ram == 0
 
 
 def test_mps_default_dtype_avoids_float16(monkeypatch):
