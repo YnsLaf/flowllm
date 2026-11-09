@@ -22,7 +22,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.suggestion = suggest_command(argv)
     args = parser.parse_args(argv)
     if args.command is None:
-        welcome(console(), animate=False if args.no_banner else None)
+        welcome(console(), animate=False if args.no_banner else None, clear=not args.no_banner)
         return 0
     try:
         return args.func(args)
@@ -36,7 +36,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
 
-COMMANDS = ("info", "prepare", "plan", "chat", "predictor", "bench", "mps-check")
+COMMANDS = ("info", "prepare", "plan", "chat", "predictor", "bench", "mps-check", "selftest")
 
 
 class _Parser(argparse.ArgumentParser):
@@ -135,6 +135,18 @@ def build_parser() -> _Parser:
     bench.add_argument("--long-tokens", type=int, default=256, help="prompt length for the prefill timing")
     bench.set_defaults(func=cmd_bench)
 
+    selftest = sub.add_parser(
+        "selftest",
+        parents=[common],
+        help="prepare, benchmark, and zip a report (the Mac suite)",
+    )
+    selftest.add_argument("--quick", action="store_true", help="skip Qwen2.5-7B")
+    selftest.add_argument("--airllm", action="store_true", help="also time AirLLM when it imports")
+    selftest.add_argument("--repeats", type=int, default=3)
+    selftest.add_argument("--tokens", type=int, default=16)
+    selftest.add_argument("--dest", default=str(Path.home() / "flowllm-results"), help="directory for the zip")
+    selftest.set_defaults(func=cmd_selftest)
+
     tune = sub.add_parser("tune", parents=[common], help="try a few switches and keep the fast accurate one")
     tune.add_argument("model", help="prepared model directory")
     tune.add_argument("--prompt", default="Explain what a transformer layer does in two short sentences.")
@@ -184,37 +196,22 @@ def cmd_info(args) -> int:
 
 def cmd_mps_check(args) -> int:
     """Compile the Metal shader, if MPS is present, and compare it to CPU math."""
-    import torch
-
-    from .mps_gemv import available, gemv, shader_source
-    from .quant import quantize_tensor, reference_gemv
+    from .mps_gemv import check
 
     out = console()
-    if not available():
+    result = check()
+    if result["status"] == "skipped":
         out.print("[yellow]MPS is not available in this process.[/]")
         out.print("The shader source is still packaged. On a Mac, run this from the venv:")
         out.print("  flowllm mps-check")
         return 0
-    torch.manual_seed(0)
-    weight = torch.randn(64, 128)
-    packed, scale, meta = quantize_tensor(weight, "int4")
-    inputs = torch.randn(2, 128)
-    reference = reference_gemv(inputs, packed, scale, meta)
-    got = gemv(
-        inputs.to("mps"),
-        packed.to("mps"),
-        scale.to("mps"),
-        meta,
+    if result["status"] != "ok":
+        out.print(f"[red]{result.get('reason', 'mps-check failed')}[/]")
+        return 1
+    out.print(
+        f"max abs error {result['max_abs_error']:.3e}  "
+        f"rows {result['rows']}  group {result['group']}"
     )
-    if got is None:
-        out.print("[red]The Metal shader did not compile.[/]")
-        out.print(shader_source()[:200])
-        return 1
-    err = (got.cpu() - reference).abs().max().item()
-    out.print(f"max abs error {err:.3e}  rows {weight.shape[0]}  group {meta['group']}")
-    if err > 1e-3:
-        out.print("[red]Metal result does not match the CPU reference.[/]")
-        return 1
     out.print("[green]Metal int4 GEMV matches the CPU reference.[/]")
     return 0
 
@@ -377,6 +374,20 @@ def _spread(row: dict, key: str, fmt: str) -> str:
     if std:
         text += " ± " + fmt.format(std)
     return text
+
+
+def cmd_selftest(args) -> int:
+    from .selftest import run_suite
+
+    report = run_suite(
+        quick=args.quick,
+        airllm=args.airllm,
+        repeats=max(1, args.repeats),
+        tokens=max(1, args.tokens),
+        dest=Path(args.dest),
+        banner=not args.no_banner,
+    )
+    return 0 if report.get("zip") else 1
 
 
 def cmd_tune(args) -> int:

@@ -145,9 +145,9 @@ Streaming int4 reloads every decoder layer and stays under AirLLM's RSS, at abou
 
 A 0.5B draft in front of that streaming 1.5B target (k=4) ran at 4.14 tok/s against 5.83 for plain streaming, and only 4 of 8 tokens matched the target's greedy output. It is not enabled. llama-cpp-python has no prebuilt wheel for this platform. A source build was not finished. Details and the Mac commands are in [`docs/techniques.md`](docs/techniques.md).
 
-## Checking the Metal kernel
+## Mac test suite
 
-This VM has no GPU, so the shader was not timed here. On the MacBook Air the check compiles it and compares a random matmul to the CPU reference:
+One command prepares the models it does not already have, times them, and zips a report. A later run skips any directory that already contains `flowllm.json`. The banner clears the screen and the scrollback first, and only when stdout is a terminal. `--no-banner` and a pipe skip that clear.
 
 ```bash
 python3.12 -m venv ~/.venvs/flowllm
@@ -155,23 +155,32 @@ source ~/.venvs/flowllm/bin/activate
 python -m pip install -U pip setuptools wheel ninja
 pip install torch
 pip install "flowllm @ git+https://github.com/YnsLaf/flowllm.git"
-# optional, if you want the native CPU kernel too: xcode-select --install
+# optional native CPU kernel: xcode-select --install
 
-flowllm mps-check
+# full suite: 0.5B fp16/int8/int4, then 7B int8 and int4
+flowllm selftest
 
-flowllm prepare Qwen/Qwen2.5-0.5B-Instruct --quant int8 --out ~/models/qwen05-int8 --dtype float16
-flowllm prepare Qwen/Qwen2.5-0.5B-Instruct --quant int4 --out ~/models/qwen05-int4 --dtype float16
-flowllm chat ~/models/qwen05-int8
-flowllm chat ~/models/qwen05-int4
+# same thing from a git checkout
+bash scripts/mac_bench.sh
 
-# 7B on 16 GB. prepare holds the float16 weights once, so close other large apps.
-flowllm prepare Qwen/Qwen2.5-7B-Instruct --quant int8 --out ~/models/qwen7-int8 --dtype float16
-flowllm prepare Qwen/Qwen2.5-7B-Instruct --quant int4 --out ~/models/qwen7-int4 --dtype float16
-flowllm plan ~/models/qwen7-int4
-flowllm chat ~/models/qwen7-int4 --low-memory
+# skip 7B
+flowllm selftest --quick
+bash scripts/mac_bench.sh --quick
+
+# also time AirLLM, if `import airllm` works in this venv
+flowllm selftest --airllm
 ```
 
-Chat on that Mac uses the default MPS dtype, bfloat16, not float16. If `mps-check` prints that MPS is missing, the process is not an Apple Silicon PyTorch build.
+The zip is printed at the end, `~/flowllm-results/mac-<timestamp>.zip`. Inside it: `summary.md`, `results.json`, `environment.json`, `log.txt`, and a chart when a run produced numbers. Prepared weights stay in `~/.cache/flowllm/selftest/` so the zip is not huge.
+
+The plan at the top is an estimate, not a measurement from this VM. The 0.5B trio wants on the order of 4 GB. The full run wants on the order of 30 GB because the 7B download is about 15 GB and prepare writes another copy. 7B prepare holds the float16 weights in RAM. On a 16 GB Mac, quit other large apps before that step; it will swap. Compute dtype is chosen by the machine (bfloat16 on MPS). `mps-check` still compares the Metal int4 GEMV with the CPU reference.
+
+Chat on that Mac, if you want it separately:
+
+```bash
+flowllm chat ~/.cache/flowllm/selftest/Qwen2.5-0.5B-Instruct-int8
+flowllm chat ~/.cache/flowllm/selftest/Qwen2.5-7B-Instruct-int4
+```
 
 ## Development
 
