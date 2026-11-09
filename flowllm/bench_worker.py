@@ -39,6 +39,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--predictor", action="store_true")
     parser.add_argument("--auto-predictor", action="store_true")
     parser.add_argument("--budget", type=float, default=0.5)
+    parser.add_argument("--attn", default="eager")
     parser.add_argument("--out", required=True)
     args = parser.parse_args(argv)
     torch.set_num_threads(os.cpu_count() or 1)
@@ -87,7 +88,7 @@ def run_flowllm(args) -> dict:
         predictor=args.predictor,
         auto_predictor=args.auto_predictor,
         predict_budget=args.budget,
-        attn_implementation="eager",
+        attn_implementation=args.attn,
     )
     engine.generate(prompt=args.prompt, max_new_tokens=1, temperature=0.0)
     generated = engine.generate(prompt=args.prompt, max_new_tokens=args.tokens, temperature=0.0)

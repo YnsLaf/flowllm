@@ -77,7 +77,7 @@ flowllm plan models/qwen
 flowllm chat models/qwen
 ```
 
-`prepare` accepts a Hugging Face repo id or a local `save_pretrained` directory. It writes one mmap-friendly safetensors file per layer, and one file per MoE expert. `--quant int8` or `--quant int4` stores each matrix as a symmetric per-row integer plus a scale. On CPU, decode multiplies those packed bytes directly and does not expand the matrix. A prefill longer than 48 tokens dequantizes that call and uses a GEMM. Other devices expand a resident shard once. The embedding and the final norm stay resident even when the budget is tight, because `generate` needs a real parameter to place the input ids.
+`prepare` accepts a Hugging Face repo id or a local `save_pretrained` directory. It writes one mmap-friendly safetensors file per layer, and one file per MoE expert. `--quant int8` stores each matrix with one symmetric scale per row. `--quant int4` keeps attention, the embedding, and `lm_head` in int8, and stores each MLP matrix as groups of 128 with a scale and a minimum. A short calibration forward runs GPTQ on those MLP weights. On CPU, decode multiplies the packed bytes in a native GEMV and does not expand the matrix. A prefill longer than 48 tokens dequantizes that call and uses a GEMM. MPS uses a Metal shader for the same arithmetic when it compiles. The embedding and the final norm stay resident even when the budget is tight, because `generate` needs a real parameter to place the input ids.
 
 `chat` understands `/exit`, `/clear`, and `/plan`. Pass `--max-ram 512MB` to force a smaller resident set, `--predictor` after `flowllm predictor`, and `--temperature 0` for greedy decoding.
 
@@ -101,53 +101,77 @@ flowllm chat models/qwen
 
 ## Benchmark
 
-`Qwen/Qwen2.5-0.5B-Instruct`, greedy, 16 new tokens, prompt *"Explain what a transformer layer does in two short sentences."* Attention is eager. One warmup token, then 3 repeats. The table is the mean; the ± is the sample standard deviation. The page cache was warm.
+`Qwen/Qwen2.5-0.5B-Instruct`, greedy, 16 new tokens, prompt *"Explain what a transformer layer does in two short sentences."* Attention is eager. One warmup token, then 3 repeats. The ± is the sample standard deviation. The page cache was warm.
 
 **Hardware.** Intel Xeon (KVM guest, 4 vCPU, ~2.7 GHz), 15.6 GB RAM, no GPU. Python 3.12.3, torch 2.15.0+cpu, transformers 4.57.6, AirLLM 4.0.0. 9 November 2026.
 
-FlowLLM rows are the packed-GEMV rerun. transformers and AirLLM are the previous 3-repeat on this same machine and the same prompt; those two code paths were not changed.
+FlowLLM rows are this round's group-wise int4 and packed int8. transformers and AirLLM are the previous 3-repeat on this same machine and prompt. Those two code paths were not changed.
 
-| Backend | Decode tok/s | Time to first token | Peak RSS | What it kept |
+| Backend | Decode tok/s | Time to first token | Peak RSS | Weights |
 |---|---:|---:|---:|---|
 | transformers | 14.15 ± 0.48 | 0.087 ± 0.007 s | 2.24 GB | float16, full load |
-| flowllm-fp16 | 14.11 ± 0.20 | 0.079 ± 0.005 s | 1.38 GB | float16, 26 shards pinned |
-| flowllm-int4 | 26.03 ± 0.89 | 0.092 ± 0.002 s | 0.69 GB | int4 packed, all resident, KV float16 |
-| flowllm-int4-low | 15.46 ± 0.32 | 0.125 ± 0.008 s | 0.53 GB | int4 packed, 24 layers streamed, KV int8 |
-| flowllm-int8-low | 13.43 ± 0.14 | 0.198 ± 0.003 s | 0.61 GB | int8 packed, 24 layers streamed, KV int8 |
-| flowllm-int4-predict | 14.67 ± 0.39 | 0.120 ± 0.003 s | 0.56 GB | predictor probed, then turned off |
+| flowllm-fp16 | 14.29 ± 0.34 | 0.078 ± 0.008 s | 1.38 GB | float16, pinned |
+| flowllm-int8 | 21.44 ± 0.04 | 0.146 ± 0.003 s | 0.93 GB | int8 packed, pinned, KV float16 |
+| flowllm-int4 | 22.78 ± 0.86 | 0.194 ± 0.033 s | 0.79 GB | MLP group-int4, attention and embedding int8 |
+| flowllm-int4-low | 14.38 ± 0.12 | 0.200 ± 0.002 s | 0.60 GB | same weights, 24 layers streamed, KV int8 |
 | AirLLM 4.0.0 | 0.46 ± 0.03 | 2.38 ± 0.59 s | 0.72 GB | checkpoint default (bfloat16) |
 
 <p align="center">
   <img src="assets/benchmark_qwen25_0.5b.png" alt="Decode speed, time to first token, and peak RSS" width="920">
 </p>
 
-Pinned int4 is faster than float16 here because the embedding GEMV reads a quarter of the bytes and never writes the unpacked matrix. Streaming int4 reloads each of the 24 decoder layers on every token (384 loads) and is still faster than float16, at about 0.53 GB. That is under AirLLM's 0.72 GB, and about 34× the decode rate. int8 streaming is the one that keeps the text: 14 of these 16 greedy tokens match float16 (agreement 0.875, last-token logit cosine 0.990). int4 does not. Agreement with float16 on this prompt is 0.125, cosine 0.767, and the completion talks about an electrical transformer.
+Pinned int8 matches the float16 greedy text on both prompts tried (agreement 1.0, last-token cosine 0.999 and 0.999). Pinned int4 does not. On the benchmark prompt agreement is 0.56 and cosine is 0.959. On "Write a two sentence biography of Ada Lovelace." agreement is 0.81 and cosine is 0.972. The int4 completion still starts as a neural-network sentence. It is not the electrical-transformer failure of per-row int4.
 
-`--predictor` is not a win on this CPU. The probe was slower than the dense FFN, so the runtime disabled it and the measured tokens match int4-low. Forcing the sparse path earlier, on the dequantizing loader, produced 1.49 tok/s and agreement 0.
+Perplexity on the first 1024 tokens of WikiText-2 raw test, one forward at a time, no quantized KV:
 
-Keeping more int4 layers resident raises decode rate and barely moves RSS, because a resident layer stays packed:
-
-<p align="center">
-  <img src="assets/benchmark_qwen25_0.5b_sweep.png" alt="int4 decode speed against peak RSS" width="720">
-</p>
-
-A long prompt (the builder was asked for 256 tokens and produced 346) with one new token, so TTFT is the prefill. Prefill dequantizes, which is why int4-low's first token is slower than its decode:
-
-| Backend | TTFT | Peak RSS |
+| Weights | NLL | Perplexity |
 |---|---:|---:|
-| transformers | 0.426 ± 0.009 s | 2.24 GB |
-| flowllm-int4-low | 0.614 ± 0.008 s | 0.55 GB |
-| AirLLM 4.0.0 | 2.90 ± 0.41 s | 0.73 GB |
+| float16 | 3.136 | 23.01 |
+| int8 | 3.136 | 23.01 |
+| int4 (MLP GPTQ, rest int8) | 3.403 | 30.06 |
+
+Streaming int4 reloads every decoder layer and stays under AirLLM's RSS, at about the same decode rate as pinned float16. int8 is the setting to use when the sentence has to stay.
+
+`Qwen/Qwen2.5-1.5B-Instruct` does not fit a one-layer budget. int8 low-memory, SDPA, 8 new tokens, 2 repeats, against one AirLLM run:
+
+| Backend | Decode tok/s | TTFT | Peak RSS | Text |
+|---|---:|---:|---:|---|
+| flowllm-int8-low | 5.60 ± 0.12 | 0.566 ± 0.011 s | 0.72 GB | "A transformer layer is used to process input" |
+| AirLLM 4.0.0 | 0.40 | 2.74 s | 0.96 GB | "A transformer layer is a type of neural" |
 
 <p align="center">
-  <img src="assets/benchmark_qwen25_0.5b_long.png" alt="Long-prompt time to first token" width="920">
+  <img src="assets/benchmark_qwen25_1.5b.png" alt="1.5B streaming int8 against AirLLM" width="920">
 </p>
 
-Float16 completions from transformers and flowllm-fp16 matched. AirLLM's did not ("…an intermediate layer between the input and output layers…"). `AutoModel.from_pretrained` in 4.0.0 accepted `device` and `prefetching` and did not accept `dtype`, so it kept the checkpoint default. `config.json` says `bfloat16`. Prefetching was on. Raw JSON is in [`assets/benchmark_qwen25_0.5b.json`](assets/benchmark_qwen25_0.5b.json). What each idea did, including the ones that lost, is in [`docs/techniques.md`](docs/techniques.md).
+A 0.5B draft in front of that streaming 1.5B target (k=4) ran at 4.14 tok/s against 5.83 for plain streaming, and only 4 of 8 tokens matched the target's greedy output. It is not enabled. llama-cpp-python has no prebuilt wheel for this platform. A source build was not finished. Details and the Mac commands are in [`docs/techniques.md`](docs/techniques.md).
+
+## Checking the Metal kernel
+
+This VM has no GPU, so the shader was not timed here. On the MacBook Air the check compiles it and compares a random matmul to the CPU reference:
 
 ```bash
-flowllm bench --model Qwen/Qwen2.5-0.5B-Instruct --tokens 16 --dtype float16 --out assets
+python3.12 -m venv ~/.venvs/flowllm
+source ~/.venvs/flowllm/bin/activate
+python -m pip install -U pip setuptools wheel ninja
+pip install torch
+pip install "flowllm @ git+https://github.com/YnsLaf/flowllm.git"
+# optional, if you want the native CPU kernel too: xcode-select --install
+
+flowllm mps-check
+
+flowllm prepare Qwen/Qwen2.5-0.5B-Instruct --quant int8 --out ~/models/qwen05-int8 --dtype float16
+flowllm prepare Qwen/Qwen2.5-0.5B-Instruct --quant int4 --out ~/models/qwen05-int4 --dtype float16
+flowllm chat ~/models/qwen05-int8
+flowllm chat ~/models/qwen05-int4
+
+# 7B on 16 GB. prepare holds the float16 weights once, so close other large apps.
+flowllm prepare Qwen/Qwen2.5-7B-Instruct --quant int8 --out ~/models/qwen7-int8 --dtype float16
+flowllm prepare Qwen/Qwen2.5-7B-Instruct --quant int4 --out ~/models/qwen7-int4 --dtype float16
+flowllm plan ~/models/qwen7-int4
+flowllm chat ~/models/qwen7-int4 --low-memory
 ```
+
+Chat on that Mac uses the default MPS dtype, bfloat16, not float16. If `mps-check` prints that MPS is missing, the process is not an Apple Silicon PyTorch build.
 
 ## Development
 
@@ -164,11 +188,11 @@ pytest -m "not integration"
 
 ## Limitations
 
-- The numbers above are one CPU VM and one 0.5B model, three repeats. They are not a 7B or a GPU result. CUDA and MPS are implemented. MPS compute defaults to bfloat16, and a unified-memory machine splits one pool between the device and a staged copy. Neither was measured here: this machine has no GPU. The packed GEMV is AVX2 on CPU. Other devices dequantize a resident shard once, and a streamed shard on the way into the matmul.
-- int4 per-row scales are fast and small, and they change the greedy text. int8 on this prompt kept 14 of 16 tokens. Use int8 when the words matter.
-- `--predictor` turns itself off when a one-token probe is not faster than the dense FFN. A budget below 1.0 drops neurons. `--measure` reports the cosine against the dense FFN.
+- The 0.5B table is three repeats on one CPU VM. The 1.5B AirLLM number is one run. Qwen2.5-7B was not prepared here: loading its float16 weights during `prepare` needs more RAM than this 15.6 GB guest can spare. The Mac commands above are the way to try it.
+- int4 is faster than float16 on this CPU and closer to the original text than per-row int4 was. It is not int8. WikiText perplexity moved from 23.0 to 30.1. Use int8 when the words matter.
+- The Metal and NEON kernels match the CPU arithmetic by construction and were not timed on Apple Silicon. The CUDA packed kernel is off unless `FLOWLLM_CUDA_GEMV=1`, and this VM has no nvcc, so CUDA still dequantizes and uses a GEMM.
+- `--predictor` turns itself off when a one-token probe is not faster than the dense FFN.
 - Architectures are the ones whose weights live under `model.layers` and whose MoE block has `.gate` and `.experts` (tested: Qwen2, Mixtral, Qwen2-MoE). Anything else fails loudly instead of silently loading the wrong tensor.
-- AirLLM still uses less memory than pinned float16. int4 streaming is the configuration that is both smaller and faster than AirLLM on this model. The int4 text is not the float16 text.
 
 ## About
 

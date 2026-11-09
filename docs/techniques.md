@@ -1,37 +1,59 @@
-# What was tried
+# What was measured
 
-Measurements are `Qwen/Qwen2.5-0.5B-Instruct` on the Xeon CPU VM in the [benchmark](../README.md#benchmark) (greedy, eager attention, warm page cache, 3 repeats unless noted). A technique stays in the default path only when it was faster and did not wreck the text. The rest are still callable, and this page says so.
+Hardware for every number below, unless a command is explicitly for a Mac: Intel Xeon, 4 vCPU, 15.6 GB RAM, no GPU. Qwen2.5-0.5B-Instruct unless named otherwise. Greedy. Warm page cache. 9 November 2026.
 
-## Packed int4 / int8 GEMV
+## Group-wise int4
 
-Each row is a scale plus nibbles (int4) or int8 values. Decode walks those bytes and writes only the activation. It does not materialize the weight. On CPU the kernel is AVX2 and OpenMP. A prefill longer than 48 tokens dequantizes that call and uses a GEMM, because the fat matmul wins. Resident layers stay packed too. Other devices have no packed kernel: a resident shard is expanded once, and a streamed shard is expanded for that call.
+Per-row symmetric int4 used one scale for an entire row. Greedy agreement with float16 on the benchmark prompt was 0.125 and the last-token cosine was 0.767. The completion talked about an electrical transformer.
 
-On this VM, pinned int4 decode was 26.03 ± 0.89 tok/s at 0.69 GB, against float16 FlowLLM at 14.11 ± 0.20 tok/s and 1.38 GB. Streaming int4 (no decoder layer resident) was 15.46 ± 0.32 tok/s at 0.53 GB. The previous loader, which dequantized the whole matrix per token, was 2.39 tok/s streaming and 7.38 tok/s with everything pinned.
+The format now is groups of 128 along the input dimension. A code in `0..15` restores as `code * scale + minimum`. Attention projections, the embedding, and `lm_head` stay int8. The MLP (gate, up, down) is GPTQ'd from one calibration forward of a few hundred tokens. Rounding the groups with no Hessian was worse (agreement about 0.4). Activation-ordered GPTQ, and GPTQ on the attention weights, were worse than leaving attention in int8.
 
-The speed is real. The int4 text is not. Greedy agreement with float16 on the benchmark prompt is 0.125, and the last-token logit cosine is 0.767. int8 streaming was 13.43 ± 0.14 tok/s at 0.61 GB, cosine 0.990, and 14 of the 16 greedy tokens matched. Use int8 when the sentence has to stay.
+Pinned, KV in float16:
 
-## Predictor
+| | Cosine | Greedy agreement | WikiText-2 nll | Perplexity |
+|---|---:|---:|---:|---:|
+| int8 | 0.999 / 0.999 | 1.00 / 1.00 | 3.136 | 23.01 |
+| int4 | 0.959 / 0.972 | 0.56 / 0.81 | 3.403 | 30.06 |
 
-The neuron predictor reorders co-activated SwiGLU rows into bundles and runs a small net to pick a fraction of them. `--predictor` times one sparse token against the dense FFN and keeps the sparse path only when it is at least a little faster. On this CPU the probe lost, `predictor_disabled` is true, and the measured run matches streaming int4 (14.67 tok/s). Forcing the sparse path on the old dequantizing loader was 1.49 tok/s with token agreement 0. The reorder itself is exact at budget 1.0; that is a unit test, not a speed claim.
+The two prompts are the benchmark sentence and "Write a two sentence biography of Ada Lovelace." Float16 perplexity on the same 1024 WikiText-2 raw test tokens is 23.01. int8 matches it. int4 does not.
 
-## CATS-style magnitude sparsity
+Decode on this CPU, 16 tokens, 3 repeats:
 
-`sparse="cats"` keeps the largest gate activations and gathers the matching up/down rows. No calibration. On pinned float16 at keep 0.5 it was slower (5.19 tok/s against 15.51) and agreement was 0.19. It is not on by default.
+| | tok/s | TTFT | Peak RSS |
+|---|---:|---:|---:|
+| float16 FlowLLM | 14.29 ± 0.34 | 0.078 s | 1.38 GB |
+| int8 pinned | 21.44 ± 0.04 | 0.146 s | 0.93 GB |
+| int4 pinned | 22.78 ± 0.86 | 0.194 s | 0.79 GB |
+| int4, no decoder layer resident | 14.38 ± 0.12 | 0.200 s | 0.60 GB |
 
-## Speculative decoding
+The packed GEMV is why int8 and int4 beat float16 here. An output projection of shape `[4864, 896]` was 0.16 ms in float16 and 0.20 ms in grouped int4. The int8 embedding GEMV was 6.4 ms against 13.4 ms for the float16 table.
 
-`flowllm/speculative.py` drafts tokens and checks them on the target, cropping the cache on a reject so the output stays the target's greedy tokens. An earlier k=4 run against an int8 target agreed on only a quarter of the tokens, which was a reject bug. The reject path was rewritten and the identical-draft unit test passes. It was not faster in a clean rerun, so it is not in the benchmark table.
+## Native kernels
 
-## KV cache
+`flowllm/csrc/packed_gemv.cpp` is the CPU GEMV. It dispatches to AVX2, AVX-512, or NEON, and there is a scalar loop. The first call builds it with `torch.utils.cpp_extension` when ninja and a C++20 compiler are present. If that fails, the same file is compiled with `g++` or `clang++` into a shared library. If there is no compiler, PyTorch dequantizes and multiplies. `FLOWLLM_NO_NATIVE=1` forces that path. `pip install` does not require a compiler.
 
-Low-memory runs store the cache as int8 (int4 exists in the same helper). Cropping slices the scales with the keys. int8 KV is part of the streaming numbers above. It is not what makes int4 disagree with float16: pinned int4 with a float16 cache disagrees the same way.
+AVX-512 on this Xeon was slower: 0.81 ms against 0.20 ms for the same projection. The default is AVX2. `FLOWLLM_ISA=avx512` forces the wider kernel.
 
-## I/O, hot weights, MLX
+NEON, including a 4-wide loop, is compiled only on ARM. It was not run here. The arithmetic is the scalar one, which the unit tests check against dequantization.
 
-Streamed reads call `posix_fadvise` sequential when the OS has it. There is no O_DIRECT path. No separate I/O configuration beat the packed GEMV, so nothing else is advertised.
+The Metal shader is `flowllm/mps_gemv.py`. `flowllm mps-check` compiles it on MPS and compares a random matmul to the CPU reference. This VM cannot do that. The commands for a MacBook Air (M-series, 16 GB, macOS, Python 3.12) are in the README.
 
-An optional MLX module reports whether `mlx` imports. This VM is Linux, and generation does not dispatch to MLX.
+The CUDA kernel is `flowllm/csrc/packed_gemv.cu`. It is not built unless `FLOWLLM_CUDA_GEMV=1` and `nvcc` exists. This machine has neither a GPU nor nvcc, so CUDA keeps the dequantize-and-GEMM path, which does run wherever PyTorch has CUDA.
 
-## Not measured here
+## I/O
 
-Unified-memory planning (one pool, split between the device and a staged copy) and the MPS bfloat16 default are unit-tested with a fake device. Qwen2.5-7B was not run. llama.cpp and Ollama were not installed. A 1.5B eager float16 forward produces NaN logits in stock transformers as well; FlowLLM defaults to SDPA for that reason. The 0.5B table is eager, matching the earlier runs.
+Warm safetensors reads of the 24 int4 decoder layers took 6.5 ms total, about 0.27 ms each. A layer's matmuls cost more than that. A native async loader would not have moved the decode rate, so it was not added. `posix_fadvise` sequential is still used when the OS has it.
+
+## 1.5B, streaming
+
+int8, no decoder layer resident, SDPA, 8 new tokens, 2 repeats: 5.60 ± 0.12 tok/s, TTFT 0.566 ± 0.011 s, peak RSS 739 MB. AirLLM, one run: 0.40 tok/s, TTFT 2.74 s, peak RSS 980 MB. The texts differ. Qwen2.5-7B was not prepared. `prepare` loads the float16 model first, and 7B float16 does not fit this guest.
+
+## What did not win
+
+Speculative decoding with a resident 0.5B draft and a streaming 1.5B int8 target, k=4, produced 4.14 tok/s against 5.83 for the plain stream, and 4 of 8 tokens matched the target's greedy ids. It stays out of the default path.
+
+The predictor still turns itself off when a one-token probe is slower than the dense MLP. CATS at keep 0.5 was slower and disagreed. Neither is on by default.
+
+llama-cpp-python has no prebuilt wheel for this platform (`pip install --only-binary=:all:` found nothing). A source build was not run.
+
+`assets/benchmark_qwen25_0.5b_sweep.png` and `assets/benchmark_qwen25_0.5b_long.png` are the previous per-row int4 quantizer. They were not regenerated for the group-wise weights.

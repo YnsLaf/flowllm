@@ -55,6 +55,7 @@ def prepare(
         model.generation_config.save_pretrained(out)
 
     tie = bool(getattr(config, "tie_word_embeddings", False))
+    activations = _collect_activations(model, tokenizer) if _canonical_quant(quant) == "int4" else {}
     named = {name: param.detach() for name, param in model.named_parameters()}
     groups = group_keys(list(named), tie_word_embeddings=tie)
 
@@ -67,7 +68,7 @@ def prepare(
         keys = groups[name]
         tensors = {key: named[key].cpu().contiguous() for key in keys}
         numel = sum(int(tensor.numel()) for tensor in tensors.values())
-        stored, meta = split_quantized(tensors, quant, storage_dtype)
+        stored, meta = split_quantized(tensors, quant, storage_dtype, activations)
         filename = f"shards/{name}.safetensors"
         save_file(stored, str(out / filename), metadata=quant_metadata(meta) or None)
         kind, layer, expert = classify_key(keys[0])
@@ -99,6 +100,43 @@ def prepare(
     del named, model
     gc.collect()
     return manifest
+
+
+_CALIBRATION = (
+    "The transformer block reads the residual stream, attends over earlier tokens, "
+    "and writes an update back. A feed-forward network then processes each position "
+    "on its own. Ada Lovelace wrote notes on the Analytical Engine. "
+    "A river delta forms where sediment meets the sea. "
+    "Quartz watches count the vibrations of a small crystal. "
+)
+
+
+def _collect_activations(model, tokenizer) -> dict:
+    """One short forward, kept only for the MLP GPTQ pass."""
+    if tokenizer is None:
+        return {}
+    try:
+        ids = tokenizer(_CALIBRATION, return_tensors="pt").input_ids[:, :512]
+    except Exception:
+        return {}
+    captured: dict[str, list] = {}
+    hooks = []
+    for name, module in model.named_modules():
+        if not isinstance(module, torch.nn.Linear):
+            continue
+
+        def hook(mod, inputs, name=name):
+            value = inputs[0] if inputs else None
+            if torch.is_tensor(value):
+                captured.setdefault(name, []).append(value.detach().float().reshape(-1, value.shape[-1]).cpu())
+
+        hooks.append(module.register_forward_pre_hook(hook))
+    device = next(model.parameters()).device
+    with torch.no_grad():
+        model(ids.to(device))
+    for handle in hooks:
+        handle.remove()
+    return {name + ".weight": torch.cat(parts, dim=0)[:512] for name, parts in captured.items() if parts}
 
 
 def _shard_order(groups: dict[str, list[str]]) -> list[str]:

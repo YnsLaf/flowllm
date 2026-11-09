@@ -215,6 +215,8 @@ class FlowLLM:
 
     # -- memory movement --------------------------------------------------
     def _shard_cost(self, shard) -> int:
+        if self.manifest.quant == "int4" and shard.kind in {"embed", "head"}:
+            return packed_bytes(shard.numel, "int8")
         if self.packed_compute:
             return packed_bytes(shard.numel, self.manifest.quant)
         if self.manifest.quant and shard.kind in {"embed", "head"}:

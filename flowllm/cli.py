@@ -36,7 +36,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
 
-COMMANDS = ("info", "prepare", "plan", "chat", "predictor", "bench")
+COMMANDS = ("info", "prepare", "plan", "chat", "predictor", "bench", "mps-check")
 
 
 class _Parser(argparse.ArgumentParser):
@@ -119,6 +119,9 @@ def build_parser() -> _Parser:
     predict.add_argument("--device", default=None)
     predict.set_defaults(func=cmd_predictor)
 
+    check = sub.add_parser("mps-check", parents=[common], help="compare the Metal int4 kernel with the CPU reference")
+    check.set_defaults(func=cmd_mps_check)
+
     bench = sub.add_parser("bench", parents=[common], help="compare flowllm, transformers, and AirLLM")
     bench.add_argument("--model", default="Qwen/Qwen2.5-0.5B-Instruct")
     bench.add_argument("--tokens", type=int, default=16)
@@ -179,6 +182,43 @@ def cmd_info(args) -> int:
     return 0
 
 
+def cmd_mps_check(args) -> int:
+    """Compile the Metal shader, if MPS is present, and compare it to CPU math."""
+    import torch
+
+    from .mps_gemv import available, gemv, shader_source
+    from .quant import quantize_tensor, reference_gemv
+
+    out = console()
+    if not available():
+        out.print("[yellow]MPS is not available in this process.[/]")
+        out.print("The shader source is still packaged. On a Mac, run this from the venv:")
+        out.print("  flowllm mps-check")
+        return 0
+    torch.manual_seed(0)
+    weight = torch.randn(64, 128)
+    packed, scale, meta = quantize_tensor(weight, "int4")
+    inputs = torch.randn(2, 128)
+    reference = reference_gemv(inputs, packed, scale, meta)
+    got = gemv(
+        inputs.to("mps"),
+        packed.to("mps"),
+        scale.to("mps"),
+        meta,
+    )
+    if got is None:
+        out.print("[red]The Metal shader did not compile.[/]")
+        out.print(shader_source()[:200])
+        return 1
+    err = (got.cpu() - reference).abs().max().item()
+    out.print(f"max abs error {err:.3e}  rows {weight.shape[0]}  group {meta['group']}")
+    if err > 1e-3:
+        out.print("[red]Metal result does not match the CPU reference.[/]")
+        return 1
+    out.print("[green]Metal int4 GEMV matches the CPU reference.[/]")
+    return 0
+
+
 def cmd_prepare(args) -> int:
     from rich.progress import BarColumn, Progress, SpinnerColumn, TextColumn, TimeElapsedColumn
 
@@ -234,6 +274,8 @@ def cmd_plan(args) -> int:
     layers = 0 if args.low_memory and args.max_layers is None else args.max_layers
 
     def cost(shard):
+        if manifest.quant == "int4" and shard.kind in {"embed", "head"}:
+            return packed_bytes(shard.numel, "int8")
         if manifest.quant and shard.kind in {"embed", "head"}:
             return packed_bytes(shard.numel, manifest.quant)
         return shard.numel * dtype.itemsize
