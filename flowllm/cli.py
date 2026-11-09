@@ -142,11 +142,8 @@ def build_parser() -> _Parser:
     )
     selftest.add_argument("--quick", action="store_true", help="skip Qwen2.5-7B")
     selftest.add_argument("--airllm", action="store_true", help="also time AirLLM when it imports")
-    selftest.add_argument(
-        "--compare",
-        action="store_true",
-        help="also time Ollama and llama.cpp when they are installed",
-    )
+    selftest.add_argument("--compare", action="store_true", help="time Ollama and llama.cpp even if you want to force it")
+    selftest.add_argument("--no-compare", action="store_true", help="do not time Ollama or llama.cpp")
     selftest.add_argument("--repeats", type=int, default=3)
     selftest.add_argument("--tokens", type=int, default=16)
     selftest.add_argument("--dest", default=str(Path.home() / "flowllm-results"), help="directory for the zip")
@@ -387,7 +384,7 @@ def cmd_selftest(args) -> int:
     report = run_suite(
         quick=args.quick,
         airllm=args.airllm,
-        compare=args.compare,
+        compare=True if args.compare else False if args.no_compare else None,
         repeats=max(1, args.repeats),
         tokens=max(1, args.tokens),
         dest=Path(args.dest),

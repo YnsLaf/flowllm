@@ -150,14 +150,13 @@ A 0.5B draft in front of that streaming 1.5B target (k=4) ran at 4.14 tok/s agai
 One command prepares the models it does not already have, times them, and zips a report. A later run skips any directory that already contains `flowllm.json`. The banner clears the screen and the scrollback first, and only when stdout is a terminal. `--no-banner` and a pipe skip that clear.
 
 ```bash
-python3.12 -m venv ~/.venvs/flowllm
-source ~/.venvs/flowllm/bin/activate
-python -m pip install -U pip setuptools wheel ninja
-pip install torch
-pip install "flowllm @ git+https://github.com/YnsLaf/flowllm.git"
-# optional native CPU kernel: xcode-select --install
+cd ~/flowllm
+source .venv/bin/activate
+git pull
+pip install -e .
 
 # full suite: 0.5B fp16/int8/int4, then 7B int8 and int4
+flowllm mps-check
 flowllm selftest
 
 # same thing from a git checkout
@@ -170,10 +169,11 @@ bash scripts/mac_bench.sh --quick
 # also time AirLLM, if `import airllm` works in this venv
 flowllm selftest --airllm
 
-# also time Ollama and llama.cpp when they are installed
-# llama.cpp needs FLOWLLM_LLAMA_GGUF=/path/to/model.gguf
-flowllm selftest --compare
-bash scripts/mac_bench.sh --compare
+# Ollama and llama-cli are timed automatically when they are on PATH.
+# A missing qwen2.5:7b is pulled, and a Q4_K_M GGUF is downloaded
+# unless FLOWLLM_LLAMA_GGUF is already set. --quick uses the 0.5B tags.
+flowllm selftest
+flowllm selftest --no-compare
 ```
 
 The zip is printed at the end, `~/flowllm-results/mac-<timestamp>.zip`. Inside it: `summary.md`, `results.json`, `environment.json`, `log.txt`, and a chart when a run produced numbers. Prepared weights stay in `~/.cache/flowllm/selftest/` so the zip is not huge.

@@ -10,7 +10,13 @@ Qwen2.5-0.5B fit entirely on device (26 shards in vram). int8 greedy agreement w
 
 Qwen2.5-7B int8 was split 10 on device, 10 staged, 11 on disk, and the text was garbage (`坳 tô_琛 [ Erectile [ G`) at 0.32 tok/s. int4 on the same placement raised 152064 NaN logits. Streamed quantized layers were going through a Metal GEMV. Two bugs were in that shader: Apple's plain `char` is unsigned, so negative int8 codes became large positive ones, and the launch grid followed the first buffer. That buffer was the activation, length K, so an output taller than K kept uninitialized rows. Those rows are NaNs. A resident model never entered the shader, which is why 0.5B looked healthy.
 
-Streamed MPS layers now dequantize into the activation dtype (bfloat16 on Apple Silicon, not float16) and use the framework matmul, the same math as a pinned layer. The pin budget on unified memory stays on the device instead of keeping a second CPU copy. Timing waits for `torch.mps.synchronize` before it records TTFT, and each benchmark warms up with a short generate so the first repeat is not the kernel compile. This VM cannot rerun the 7B numbers. The next `flowllm selftest` on the Mac is the measurement.
+A later run on the same Mac, after that dequant fix, produced sensible 7B text (int4 vs int8 cosine 0.959, agreement 0.25) but was unusably slow: int8 0.167 tok/s with 13 layers on disk, int4 0.082 tok/s with 11 layers on disk. Swap stayed under 1 MB. The files are 7.1 GB (int8) and 4.6 GB (int4), and about 7.8 GB was free, so int4 should have been fully resident. The planner was pricing the expanded bf16 matrix, about twice the int8 file and four times the int4 file, and it was also reserving a quarter of free memory. Each streamed layer was then dequantized to bf16 on every token.
+
+![7B streamed, before packed-on-device](../assets/mac_m5_7b_streamed.png)
+
+The pin budget on unified memory is now free memory minus 2 GB, and a quantized shard costs its file size. Packed weights stay packed on MPS and decode uses the Metal GEMV (signed int8, one thread per output row). A streamed layer is read, copied onto the device once, and multiplied. The self-test records read, copy, dequant, and matmul seconds per token. This VM cannot time the 7B after the change. The next Mac run is the measurement.
+
+Ollama and llama.cpp are timed automatically when `ollama` or `llama-cli` is on PATH. A missing `qwen2.5:7b` is pulled, and a Q4_K_M GGUF is downloaded unless `FLOWLLM_LLAMA_GGUF` is set. `--no-compare` skips both. `--quick` compares the 0.5B tags instead, about 0.4 GB rather than 4.7 GB.
 
 `flowllm tune` still tries a few switches and keeps the fastest one that matches the reference tokens. It has not been run on this Mac. The MLX module only reports whether `mlx` imports. Generation does not dispatch to it.
 

@@ -44,6 +44,7 @@ class Job:
     reference: str | None = None
     airllm: bool = False
     external: str | None = None
+    pull: str | None = None
 
 
 def build_jobs(quick: bool, airllm: bool, tokens: int, compare: bool = False) -> list[Job]:
@@ -60,8 +61,10 @@ def build_jobs(quick: bool, airllm: bool, tokens: int, compare: bool = False) ->
         if airllm:
             jobs.append(Job("7b-airllm", LARGE, None, min(tokens, 8), airllm=True))
     if compare:
-        jobs.append(Job("ollama", SMALL, None, min(tokens, 16), external="ollama"))
-        jobs.append(Job("llama.cpp", SMALL, None, min(tokens, 16), external="llama"))
+        tag = "qwen2.5:0.5b" if quick else "qwen2.5:7b"
+        which = SMALL if quick else LARGE
+        jobs.append(Job("ollama", which, None, min(tokens, 16), external="ollama", pull=tag))
+        jobs.append(Job("llama.cpp", which, None, min(tokens, 16), external="llama"))
     return jobs
 
 
@@ -196,7 +199,7 @@ def run_suite(
     *,
     quick: bool = False,
     airllm: bool = False,
-    compare: bool = False,
+    compare: bool | None = None,
     repeats: int = 3,
     tokens: int = 16,
     dest: Path | None = None,
@@ -231,7 +234,12 @@ def run_suite(
     if banner:
         show_banner(out, animate=False)
 
+    tools = external_tools()
+    if compare is None and jobs is None:
+        compare = bool(tools["ollama"] or tools["llama"])
+    compare = bool(compare)
     jobs = jobs if jobs is not None else build_jobs(quick, airllm, tokens, compare)
+    report_tools = tools
     steps: list[dict] = []
 
     def log(message: str) -> None:
@@ -249,7 +257,9 @@ def run_suite(
         "folder": str(folder),
     }
     try:
-        _print_plan(out, jobs, quick, repeats)
+        report["compare"] = compare
+        report["tools"] = tools
+        _print_plan(out, jobs, quick, repeats, tools, compare)
         report["environment"] = (env_fn or collect_environment)()
         (folder / "environment.json").write_text(json.dumps(report["environment"], indent=2) + "\n", encoding="utf-8")
         _print_environment(out, report["environment"])
@@ -397,6 +407,12 @@ def write_summary(folder: Path, report: dict) -> Path:
                 f"- placement: {bench.get('pinned')}",
                 f"- text: {bench.get('text')}",
             ]
+            per_token = bench.get("profile_per_token") or {}
+            if per_token:
+                bits = ", ".join(
+                    f"{key} {_num(per_token.get(key))}s" for key in ("read", "copy", "dequant", "matmul")
+                )
+                lines.append(f"- per token: {bits}")
         if step.get("cosine") is not None:
             lines += [
                 "",
@@ -498,7 +514,7 @@ def _memory_line(work: _WorkBar, stop: threading.Event) -> None:
             work.progress.update(work.task, description="  ".join(bits)[:48])
 
 
-def _print_plan(out, jobs: list[Job], quick: bool, repeats: int) -> None:
+def _print_plan(out, jobs: list[Job], quick: bool, repeats: int, tools: dict | None = None, compare: bool = False) -> None:
     names = ", ".join(job.name for job in jobs)
     scope = "0.5B only" if quick else "0.5B, then 7B int8 and int4"
     out.print(f"[{ACCENT}]plan[/]  {scope}")
@@ -514,6 +530,16 @@ def _print_plan(out, jobs: list[Job], quick: bool, repeats: int) -> None:
             "[dim]Disk for the full set is on the order of 30 GB: the 7B download is about 15 GB and prepare writes another copy. "
             "The 7B prepare holds the float16 weights in RAM. On 16 GB that means swap, and it is the long part of the run.[/dim]"
         )
+    tools = tools or {}
+    if compare and tools.get("ollama"):
+        tag = "qwen2.5:0.5b" if quick else "qwen2.5:7b"
+        out.print(f"[dim]ollama is at {tools['ollama']}. If {tag} is missing it will be pulled (about 0.4 GB or 4.7 GB).[/dim]")
+    elif not tools.get("ollama"):
+        out.print("[dim]ollama was not found. Install it and rerun to compare.[/dim]")
+    if compare and tools.get("llama"):
+        out.print("[dim]llama-cli is installed. A Q4_K_M GGUF is downloaded if FLOWLLM_LLAMA_GGUF is unset (0.4 GB for --quick, about 4.7 GB otherwise).[/dim]")
+    elif not tools.get("llama"):
+        out.print("[dim]llama-cli was not found. Install it and rerun to compare.[/dim]")
 
 
 def _print_environment(out, env: dict) -> None:
@@ -658,35 +684,87 @@ def _default_quality(reference: Path, candidate: Path, prompt: str, low_memory: 
     }
 
 
+# Official Qwen GGUF repos. Q4_K_M is the usual llama.cpp default.
+_GGUF = {
+    "0.5b": ("Qwen/Qwen2.5-0.5B-Instruct-GGUF", "qwen2.5-0.5b-instruct-q4_k_m.gguf", "about 0.4 GB"),
+    "7b": ("Qwen/Qwen2.5-7B-Instruct-GGUF", "qwen2.5-7b-instruct-q4_k_m.gguf", "about 4.7 GB"),
+}
+_OLLAMA = {"0.5b": ("qwen2.5:0.5b", "about 0.4 GB"), "7b": ("qwen2.5:7b", "about 4.7 GB")}
+
+
+def external_tools() -> dict[str, str | None]:
+    return {
+        "ollama": shutil.which("ollama"),
+        "llama": shutil.which("llama-cli") or shutil.which("llama-completion"),
+    }
+
+
 def _compare(job: Job) -> dict:
-    """Optional Ollama / llama.cpp timing. Missing tools are a skip, not a failure."""
+    """Time Ollama or llama.cpp. Pull a matching model when it is missing."""
     if job.external == "ollama":
-        if not shutil.which("ollama"):
+        binary = shutil.which("ollama")
+        if not binary:
             return {"status": "skipped", "reason": "ollama is not on PATH"}
-        listed = _capture(["ollama", "list"], timeout=20) or ""
-        tag = next((line.split()[0] for line in listed.splitlines() if "qwen" in line.lower()), None)
-        if tag is None:
-            return {"status": "skipped", "reason": "ollama is installed, but no qwen model is pulled", "list": listed[:400]}
-        started = time.perf_counter()
-        text = _capture(["ollama", "run", tag, PROMPT], timeout=180)
-        elapsed = time.perf_counter() - started
-        if text is None:
-            return {"status": "failed", "reason": f"ollama run {tag} produced no output"}
-        return {"status": "ok", "tag": tag, "seconds": elapsed, "text": text[:400], "bench": {"status": "ok", "tokens_per_second": None, "text": text[:200]}}
-    if not shutil.which("llama-cli") and not shutil.which("llama-completion"):
+        tag, size = _OLLAMA["7b" if "7b" in job.name or job.model_id.endswith("7B-Instruct") else "0.5b"]
+        if job.pull:
+            tag, size = job.pull, _OLLAMA["7b" if job.pull.endswith("7b") else "0.5b"][1]
+        listed = _capture([binary, "list"], timeout=30) or ""
+        if tag not in listed:
+            return _pull_and_run_ollama(binary, tag, size)
+        return _run_ollama(binary, tag)
+    binary = shutil.which("llama-cli") or shutil.which("llama-completion")
+    if not binary:
         return {"status": "skipped", "reason": "llama-cli is not on PATH"}
+    kind = "7b" if "7b" in job.name or job.model_id.endswith("7B-Instruct") else "0.5b"
+    repo, filename, size = _GGUF[kind]
     model = os.environ.get("FLOWLLM_LLAMA_GGUF")
     if not model:
-        return {"status": "skipped", "reason": "set FLOWLLM_LLAMA_GGUF to a GGUF file to time llama.cpp"}
-    binary = shutil.which("llama-cli") or shutil.which("llama-completion")
+        model = _download_gguf(repo, filename, size)
+    if not model:
+        return {"status": "failed", "reason": f"could not download {repo}/{filename} ({size})"}
     started = time.perf_counter()
-    text = _capture([binary, "-m", model, "-p", PROMPT, "-n", str(job.tokens), "--no-display-prompt"], timeout=180)
+    text = _capture([binary, "-m", model, "-p", PROMPT, "-n", str(job.tokens), "--no-display-prompt"], timeout=600)
     return {
         "status": "ok" if text else "failed",
         "seconds": time.perf_counter() - started,
         "text": (text or "")[:400],
+        "model": model,
         "reason": None if text else "llama-cli produced no output",
+        "bench": {"status": "ok" if text else "failed", "text": (text or "")[:200]},
     }
+
+
+def _pull_and_run_ollama(binary: str, tag: str, size: str) -> dict:
+    pulled = _capture([binary, "pull", tag], timeout=1800)
+    if pulled is None:
+        return {"status": "failed", "reason": f"ollama pull {tag} failed ({size})"}
+    return _run_ollama(binary, tag)
+
+
+def _run_ollama(binary: str, tag: str) -> dict:
+    started = time.perf_counter()
+    text = _capture([binary, "run", tag, PROMPT], timeout=600)
+    elapsed = time.perf_counter() - started
+    if not text:
+        return {"status": "failed", "reason": f"ollama run {tag} produced no output", "tag": tag}
+    return {
+        "status": "ok",
+        "tag": tag,
+        "seconds": elapsed,
+        "text": text[:400],
+        "bench": {"status": "ok", "seconds": elapsed, "text": text[:200]},
+    }
+
+
+def _download_gguf(repo: str, filename: str, size: str) -> str | None:
+    try:
+        from huggingface_hub import hf_hub_download
+    except Exception:
+        return None
+    try:
+        return hf_hub_download(repo, filename)
+    except Exception:
+        return None
 
 
 def _mps() -> dict:
@@ -801,6 +879,16 @@ def _print_table(out, steps: list[dict]) -> None:
         elif isinstance(bench.get("pinned"), dict):
             place = bench["pinned"]
             note = f"vram {place.get('vram', 0)}  ram {place.get('ram', 0)}  disk {place.get('disk', 0)}"
+        per = bench.get("profile_per_token") or {}
+        if per:
+            shown = []
+            for key in ("read", "copy", "dequant", "matmul"):
+                try:
+                    shown.append(f"{key} {float(per[key]):.3f}s")
+                except (TypeError, ValueError, KeyError):
+                    continue
+            if shown:
+                note = (note + "  " if note else "") + " ".join(shown)
         table.add_row(
             str(step.get("name")),
             str(step.get("status")),
