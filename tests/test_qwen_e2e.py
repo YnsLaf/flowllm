@@ -19,7 +19,7 @@ def test_qwen_0_5b_greedy_matches_transformers(tmp_path):
     ids = tokenizer(prompt, return_tensors="pt").input_ids
 
     reference = AutoModelForCausalLM.from_pretrained(
-        MODEL, torch_dtype=torch.float16, attn_implementation="eager"
+        MODEL, dtype=torch.float16, attn_implementation="eager"
     )
     reference.eval()
     with torch.no_grad():

@@ -39,6 +39,8 @@ def plan_shards(
     vram_budget: int,
     ram_budget: int,
     dtype_bytes: int,
+    max_layers: int | None = None,
+    cost_of=None,
 ) -> Plan:
     """Greedy pin: forced shards, then the largest remaining shard that fits.
 
@@ -48,7 +50,13 @@ def plan_shards(
     """
     if dtype_bytes <= 0:
         raise ValueError("dtype_bytes must be positive.")
-    costs = {shard.name: shard.numel * dtype_bytes for shard in shards}
+    def _cost(shard: Shard) -> int:
+        if cost_of is not None:
+            return int(cost_of(shard))
+        return shard.numel * dtype_bytes
+
+    costs = {shard.name: _cost(shard) for shard in shards}
+    layers_pinned = 0
     ordered = sorted(
         shards,
         key=lambda shard: (_PRIORITY.get(shard.kind, 9), -costs[shard.name], shard.name),
@@ -63,6 +71,9 @@ def plan_shards(
 
     for shard in ordered:
         cost = costs[shard.name]
+        if shard.kind == "layer" and max_layers is not None and layers_pinned >= max_layers:
+            where[shard.name] = "disk"
+            continue
         if cost == 0:
             where[shard.name] = "ram"
             continue
@@ -70,11 +81,15 @@ def plan_shards(
             where[shard.name] = "vram"
             vram_left -= cost
             vram_used += cost
+            if shard.kind == "layer":
+                layers_pinned += 1
             continue
         if ram_left >= cost and ram_budget > 0:
             where[shard.name] = "ram"
             ram_left -= cost
             ram_used += cost
+            if shard.kind == "layer":
+                layers_pinned += 1
             continue
         if shard.kind in _FORCED:
             # Over budget on purpose. Streaming the embedding every token
@@ -113,17 +128,26 @@ def budgets_for(
         raise ValueError("reserve_ratio must be in [0, 1).")
     keep = 1.0 - reserve_ratio
 
+    if getattr(hardware, "unified", False) and max_vram_bytes is None and max_ram_bytes is None:
+        # One physical pool. Half stays on the GPU, half is staged from CPU
+        # storage in the same memory. The two budgets sum to the pool.
+        pool = int(max(0, hardware.ram_free) * keep)
+        vram = pool // 2
+        ram = pool - vram
+        return vram, ram
+
     if max_vram_bytes is not None:
         vram = max(0, int(max_vram_bytes))
-    elif hardware.vram_free:
+    elif hardware.vram_free and not getattr(hardware, "unified", False):
         vram = int(hardware.vram_free * keep)
     else:
         vram = 0
 
     if max_ram_bytes is not None:
         ram = max(0, int(max_ram_bytes))
-    elif hardware.backend == "mps":
-        ram = 0
+    elif getattr(hardware, "unified", False):
+        pool = int(max(0, hardware.ram_free) * keep)
+        ram = max(0, pool - vram)
     else:
         ram = int(max(0, hardware.ram_free) * keep)
 

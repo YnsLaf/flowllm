@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "flowllm"
-version = "0.1.0"
+version = "0.2.0"
 description = "Run Hugging Face LLMs on ordinary hardware by pinning the layers that fit and streaming only the parameters you need"
 readme = "README.md"
 requires-python = ">=3.10"

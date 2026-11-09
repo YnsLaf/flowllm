@@ -12,7 +12,7 @@ def _sparse_model(tmp_path):
     save_tiny_qwen(source, intermediate=64)
     from transformers import AutoModelForCausalLM
 
-    model = AutoModelForCausalLM.from_pretrained(source, torch_dtype=torch.float32)
+    model = AutoModelForCausalLM.from_pretrained(source, dtype=torch.float32)
     with torch.no_grad():
         for layer in model.model.layers:
             layer.mlp.gate_proj.weight.zero_()

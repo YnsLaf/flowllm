@@ -1,49 +1,112 @@
 #!/bin/sh
 # FlowLLM installer for macOS and Linux.
 #
-# Installs FlowLLM into its own environment with pipx, from the GitHub
-# repository (the package name on pip is "flowllm").
+# Finds Python 3.10+, creates a private virtualenv (so an old system pip is
+# never asked to do an editable install), upgrades pip inside that env, and
+# links `flowllm` onto ~/.local/bin.
 #
-# Usage: curl -fsSL https://raw.githubusercontent.com/YnsLaf/flowllm/main/install.sh | sh
-set -e
+#   curl -fsSL https://raw.githubusercontent.com/YnsLaf/flowllm/main/install.sh | sh
+#
+# From a git checkout, ./install.sh installs that checkout instead of GitHub.
+set -eu
 
 REPO="git+https://github.com/YnsLaf/flowllm.git"
+VENV="${FLOWLLM_VENV:-$HOME/.local/share/flowllm/venv}"
+BIN_DIR="${HOME}/.local/bin"
 
 say() { printf '\033[1;36m==>\033[0m %s\n' "$1"; }
 fail() { printf '\033[1;31mError:\033[0m %s\n' "$1" >&2; exit 1; }
 
+python_ok() {
+    "$1" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)' >/dev/null 2>&1
+}
+
+pick_python() {
+    for candidate in python3.13 python3.12 python3.11 python3.10 python3; do
+        if command -v "$candidate" >/dev/null 2>&1 && python_ok "$candidate"; then
+            command -v "$candidate"
+            return 0
+        fi
+    done
+    return 1
+}
+
 say "Installing FlowLLM"
 
-if ! command -v python3 >/dev/null 2>&1; then
+if ! PY="$(pick_python)"; then
+    current=""
+    if command -v python3 >/dev/null 2>&1; then
+        current="$(python3 --version 2>&1)"
+    fi
+    printf '\033[1;31mError:\033[0m flowllm needs Python 3.10 or newer.\n' >&2
+    if [ -n "$current" ]; then
+        printf '       This python3 is %s.\n' "$current" >&2
+    fi
     if [ "$(uname)" = "Darwin" ]; then
-        fail "Python 3 was not found. Run 'xcode-select --install' (or 'brew install python') and start this installer again."
-    fi
-    fail "Python 3 was not found. Install it with your package manager and start this installer again."
-fi
-if ! python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)'; then
-    fail "FlowLLM needs Python 3.10 or newer. You have $(python3 --version 2>&1)."
-fi
-say "Found $(python3 --version 2>&1)"
+        cat >&2 <<'EOF'
 
-if ! command -v pipx >/dev/null 2>&1; then
-    say "Installing pipx"
-    if command -v brew >/dev/null 2>&1; then
-        brew install pipx
-    elif command -v apt-get >/dev/null 2>&1 && command -v sudo >/dev/null 2>&1; then
-        sudo apt-get install -y pipx || python3 -m pip install --user pipx
+macOS system Python is often 3.9, and its pip (21.x) cannot install this package.
+Install a current Python, then run this installer again:
+
+  brew install python
+
+or download it from https://www.python.org/downloads/macos/
+
+EOF
     else
-        python3 -m pip install --user pipx
+        cat >&2 <<'EOF'
+
+Install Python 3.10 or newer from your package manager, then run this installer again.
+On Debian/Ubuntu: sudo apt install python3.12 python3.12-venv
+
+EOF
     fi
-    python3 -m pipx ensurepath >/dev/null 2>&1 || pipx ensurepath >/dev/null 2>&1 || true
+    exit 1
+fi
+say "Using $PY ($("$PY" --version 2>&1))"
+
+# A checkout next to this script is installed in place. curl | sh has no checkout.
+SOURCE="$REPO"
+if [ -n "${0:-}" ] && [ -f "$0" ]; then
+    SCRIPT_DIR=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
+    if [ -f "$SCRIPT_DIR/pyproject.toml" ]; then
+        SOURCE="$SCRIPT_DIR"
+        say "Installing the checkout at $SOURCE"
+    fi
 fi
 
-PIPX="pipx"
-command -v pipx >/dev/null 2>&1 || PIPX="python3 -m pipx"
+say "Creating $VENV"
+"$PY" -m venv "$VENV"
+# The venv's pip is current enough for pyproject installs. Upgrade it anyway
+# so an old ensurepip wheel is not what resolves the package.
+"$VENV/bin/python" -m pip install --upgrade "pip>=23" "setuptools>=64" wheel
+
+if [ "$(uname)" = "Linux" ] && ! command -v nvidia-smi >/dev/null 2>&1; then
+    say "No NVIDIA driver detected; installing the CPU build of PyTorch"
+    "$VENV/bin/python" -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+fi
 
 say "Installing flowllm"
-# shellcheck disable=SC2086
-$PIPX install --force "$REPO"
+"$VENV/bin/python" -m pip install "$SOURCE"
+
+mkdir -p "$BIN_DIR"
+ln -sfn "$VENV/bin/flowllm" "$BIN_DIR/flowllm"
+
+case ":$PATH:" in
+    *":$BIN_DIR:"*) ;;
+    *)
+        if [ "$(uname)" = "Darwin" ]; then
+            rc="$HOME/.zprofile"
+        else
+            rc="$HOME/.bashrc"
+        fi
+        if ! grep -q 'flowllm installer: PATH' "$rc" 2>/dev/null; then
+            printf '\n# flowllm installer: PATH\nexport PATH="%s:$PATH"\n' "$BIN_DIR" >> "$rc"
+        fi
+        say "Added $BIN_DIR to PATH in $rc"
+        echo "    Open a new terminal, or run: export PATH=\"$BIN_DIR:\$PATH\""
+        ;;
+esac
 
 say "Done. Start it with: flowllm"
-echo "    (If the command is not found, open a new terminal window first.)"
-echo "    CPU-only machines: see the README for the CPU torch wheel."
+"$BIN_DIR/flowllm" --version
