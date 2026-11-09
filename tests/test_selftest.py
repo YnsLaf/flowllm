@@ -119,6 +119,19 @@ def test_suite_skips_a_prepared_model_records_a_failure_and_zips(tmp_path):
     assert "already prepared" in text
 
 
+def test_download_bridge_counts_bytes_even_if_tqdm_does_not():
+    from flowllm.download import _Bridge
+
+    seen = {}
+    bridge = _Bridge(None, None, lambda desc, done, total: seen.update(desc=desc, done=done, total=total))
+    bridge.open("model.safetensors", 1000, 0)
+    bridge.add(400)
+    bridge.add(100, total=1000)
+    assert seen["desc"] == "model.safetensors"
+    assert seen["done"] == 500
+    assert seen["total"] == 1000
+
+
 def test_read_pressure_returns_a_swap_figure():
     sample = read_pressure()
     assert "swap_used_bytes" in sample
