@@ -14,8 +14,9 @@ from pathlib import Path
 import torch
 from safetensors.torch import save_file
 
+from .download import download_progress, load_causal_lm, load_tokenizer
 from .hardware import dtype_name
-from .manifest import Manifest, Shard, classify_key, group_keys, shard_name
+from .manifest import Manifest, Shard, classify_key, group_keys
 from .quant import quant_metadata, split_quantized
 
 
@@ -26,6 +27,7 @@ def prepare(
     storage_dtype: torch.dtype = torch.float16,
     trust_remote_code: bool = False,
     on_shard=None,
+    console=None,
 ) -> Manifest:
     """Write ``out_dir`` and return the manifest.
 
@@ -39,15 +41,12 @@ def prepare(
     shard_dir = out / "shards"
     shard_dir.mkdir()
 
-    from transformers import AutoConfig, AutoModelForCausalLM, AutoTokenizer
+    from transformers import AutoConfig
 
-    config = AutoConfig.from_pretrained(source, trust_remote_code=trust_remote_code)
-    try:
-        tokenizer = AutoTokenizer.from_pretrained(source, trust_remote_code=trust_remote_code)
-    except Exception:
-        tokenizer = None
-
-    model = _load_model(source, storage_dtype, trust_remote_code)
+    with download_progress(console):
+        config = AutoConfig.from_pretrained(source, trust_remote_code=trust_remote_code)
+        tokenizer = load_tokenizer(source, trust_remote_code=trust_remote_code)
+        model = load_causal_lm(source, storage_dtype, trust_remote_code=trust_remote_code)
     model.eval()
     config.save_pretrained(out)
     if tokenizer is not None:
@@ -100,16 +99,6 @@ def prepare(
     del named, model
     gc.collect()
     return manifest
-
-
-def _load_model(source: str, dtype: torch.dtype, trust_remote_code: bool):
-    from transformers import AutoModelForCausalLM
-
-    kwargs = {"trust_remote_code": trust_remote_code, "torch_dtype": dtype}
-    try:
-        return AutoModelForCausalLM.from_pretrained(source, low_cpu_mem_usage=True, **kwargs)
-    except (TypeError, ImportError, ValueError):
-        return AutoModelForCausalLM.from_pretrained(source, **kwargs)
 
 
 def _shard_order(groups: dict[str, list[str]]) -> list[str]:

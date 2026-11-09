@@ -9,7 +9,7 @@ from .helpers import save_tiny_mixtral, save_tiny_qwen, save_tiny_qwen_moe
 
 def _reference(path, ids, new_tokens):
     model = AutoModelForCausalLM.from_pretrained(
-        path, torch_dtype=torch.float32, attn_implementation="eager"
+        path, dtype=torch.float32, attn_implementation="eager"
     )
     model.eval()
     with torch.no_grad():

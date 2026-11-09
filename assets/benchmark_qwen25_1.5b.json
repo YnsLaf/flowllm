@@ -1,0 +1,59 @@
+{
+  "model": "Qwen/Qwen2.5-1.5B-Instruct",
+  "tokens": 8,
+  "notes": [
+    "Not part of the 0.5B table. Eager float16 attention on this model produces all-NaN last-token logits in stock transformers as well. The transformers row is status ok only because argmax of NaN does not throw; the text is eight exclamation marks and the 5.79 tok/s figure is not a quality result.",
+    "flowllm-int8-low hit the same NaN and refused to sample. A later in-process SDPA check produced finite text and was not recorded here.",
+    "AirLLM is one run, checkpoint dtype, and did produce text."
+  ],
+  "runs": [
+    {
+      "name": "transformers",
+      "status": "ok",
+      "n": 2,
+      "tokens_per_second": 5.788789242433504,
+      "tokens_per_second_std": 0.15584827274780497,
+      "ttft_seconds": 0.28001091850001103,
+      "ttft_seconds_std": 0.016010422755757186,
+      "peak_rss_bytes": 6604896256.0,
+      "peak_rss_bytes_std": 2896.309375740099,
+      "seconds": 1.4896831809999185,
+      "seconds_std": 0.048577739478845784,
+      "text": "!!!!!!!!",
+      "new_token_ids": null,
+      "dtype": "float16",
+      "quant": null,
+      "kv_bits": null,
+      "pinned": null,
+      "neuron_fraction": null,
+      "disk_loads": null
+    },
+    {
+      "name": "flowllm-int8-low",
+      "status": "failed",
+      "error": "RuntimeError: Logits are not finite (151936 NaN, 0 inf) on cpu in float16.\nTraceback (most recent call last):\n  File \"/workspace/flowllm/bench_worker.py\", line 48, in main\n    result = run_flowllm(args)\n             ^^^^^^^^^^^^^^^^^\n  File \"/workspace/flowllm/bench_worker.py\", line 90, in run_flowllm\n    engine.generate(prompt=args.prompt, max_new_tokens=1, temperature=0.0)\n  File \"/workspace/flowllm/engine.py\", line 425, in generate\n    sequences = self._run_generate(\n                ^^^^^^^^^^^^^^^^^^^\n  File \"/workspace/flowllm/engine.py\", line 462, in _run_generate\n    output = self.model.generate(**kwargs)\n             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/home/ubuntu/.local/lib/python3.12/site-packages/torch/utils/_contextlib.py\", line 158, in no_grad\n    return func(*args, **kwargs)\n           ^^^^^^^^^^^^^^^^^^^^^\n  File \"/home/ubuntu/.local/lib/python3.12/site-packages/transformers/generation/utils.py\", line 2566, in generate\n    result = decoding_method(\n             ^^^^^^^^^^^^^^^^\n  File \"/home/ubuntu/.local/lib/python3.12/site-packages/transformers/generation/utils.py\", line 2805, in _sample\n    next_token_scores = logits_processor(input_ids, next_token_logits)\n                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/home/ubuntu/.local/lib/python3.12/site-packages/transformers/generation/logits_process.py\", line 93, in __call__\n    scores = processor(input_ids, scores)\n             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/workspace/flowllm/engine.py\", line 88, in __call__\n    raise RuntimeError(\nRuntimeError: Logits are not finite (151936 NaN, 0 inf) on cpu in float16.\n",
+      "n": 0
+    },
+    {
+      "name": "airllm",
+      "status": "ok",
+      "n": 1,
+      "tokens_per_second": 0.4030742238885201,
+      "tokens_per_second_std": 0.0,
+      "ttft_seconds": 2.3434321899999304,
+      "ttft_seconds_std": 0.0,
+      "peak_rss_bytes": 1027706880.0,
+      "peak_rss_bytes_std": 0.0,
+      "seconds": 19.70996069800003,
+      "seconds_std": 0.0,
+      "text": " A transformer layer is a type of neural",
+      "new_token_ids": null,
+      "dtype": "checkpoint-default",
+      "quant": null,
+      "kv_bits": null,
+      "pinned": null,
+      "neuron_fraction": null,
+      "disk_loads": null
+    }
+  ]
+}

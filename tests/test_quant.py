@@ -25,6 +25,18 @@ def test_int4_roundtrip_handles_odd_columns():
     assert (weight - restored).abs().max() <= float(step) * 0.51
 
 
+def test_packed_gemv_matches_dequantized_matmul():
+    from flowllm.qlinear import int_linear
+
+    torch.manual_seed(0)
+    weight = torch.randn(64, 32)
+    packed, scale, meta = quantize_tensor(weight, "int4")
+    x = torch.randn(2, 32)
+    got = int_linear(x, packed, scale, meta)
+    ref = torch.nn.functional.linear(x, dequantize_tensor(packed, scale, meta))
+    assert torch.allclose(got.float(), ref.float(), atol=1e-4, rtol=1e-4)
+
+
 def test_int8_row_slice_matches_the_full_matrix():
     weight = torch.linspace(-3, 3, 40).reshape(10, 4)
     packed, scale, meta = quantize_tensor(weight, "int8")

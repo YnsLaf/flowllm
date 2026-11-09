@@ -33,6 +33,7 @@ def dequantize_tensor(
     scale: torch.Tensor,
     meta: dict,
     rows: slice | None = None,
+    dtype: torch.dtype = torch.float32,
 ) -> torch.Tensor:
     """Invert :func:`quantize_tensor`. ``rows`` dequantizes a row slice only."""
     logical = meta["shape"]
@@ -40,9 +41,9 @@ def dequantize_tensor(
     if rows is not None:
         packed = packed[rows]
         scale = scale[rows]
-    values = _unpack(packed, bits=int(meta["bits"]))
+    values = _unpack(packed, bits=int(meta["bits"]), dtype=dtype)
     values = values[..., :cols]
-    return values * scale.to(dtype=torch.float32).unsqueeze(-1)
+    return values * scale.to(dtype=dtype).unsqueeze(-1)
 
 
 def split_quantized(
@@ -87,13 +88,17 @@ def logical_tensor(
     key: str,
     meta: dict[str, Any],
     rows: slice | None = None,
+    dtype: torch.dtype | None = None,
 ) -> torch.Tensor:
     """Read one tensor from an open safetensors file, dequantizing if needed."""
     if key in meta:
         packed = _slice_or_tensor(handle, key, rows)
         scale = _slice_or_tensor(handle, key + SCALE_SUFFIX, rows)
-        return dequantize_tensor(packed, scale, meta[key], rows=None)
-    return _slice_or_tensor(handle, key, rows)
+        return dequantize_tensor(packed, scale, meta[key], rows=None, dtype=dtype or torch.float32)
+    tensor = _slice_or_tensor(handle, key, rows)
+    if dtype is not None and tensor.is_floating_point() and tensor.dtype != dtype:
+        return tensor.to(dtype=dtype)
+    return tensor
 
 
 def _slice_or_tensor(handle, key: str, rows: slice | None) -> torch.Tensor:
@@ -128,11 +133,20 @@ def _pack_int4(q: torch.Tensor) -> torch.Tensor:
     return (lo | (hi << 4)).contiguous()
 
 
-def _unpack(packed: torch.Tensor, bits: int) -> torch.Tensor:
+def _unpack(packed: torch.Tensor, bits: int, dtype: torch.dtype = torch.float32) -> torch.Tensor:
     if bits == 8:
-        return packed.to(torch.float32)
-    lo = (packed & 0x0F).to(torch.int16)
-    hi = ((packed >> 4) & 0x0F).to(torch.int16)
+        return packed.to(dtype)
+    lo = packed & 0x0F
+    hi = (packed >> 4) & 0x0F
     stacked = torch.stack((lo, hi), dim=-1)
     nibbles = stacked.reshape(*packed.shape[:-1], packed.shape[-1] * 2)
-    return nibbles.to(torch.float32) - 8
+    return nibbles.to(dtype) - 8
+
+
+def packed_bytes(numel: int, scheme: str) -> int:
+    """Bytes of a quantized matrix (packed values plus a small scale term)."""
+    if scheme == "int4":
+        return numel // 2 + 4096
+    if scheme == "int8":
+        return numel + 4096
+    return numel * 2
