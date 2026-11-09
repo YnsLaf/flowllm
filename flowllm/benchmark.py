@@ -214,6 +214,8 @@ def _aggregate(name: str, samples: list[dict]) -> dict:
     summary["neuron_fraction"] = ok[-1].get("neuron_fraction")
     summary["disk_loads"] = ok[-1].get("disk_loads")
     summary["predictor_disabled"] = ok[-1].get("predictor_disabled")
+    summary["profile_seconds"] = ok[-1].get("profile_seconds")
+    summary["profile_per_token"] = ok[-1].get("profile_per_token")
     return summary
 
 

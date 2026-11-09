@@ -13,6 +13,8 @@ _PRIORITY = {"embed": 0, "norm": 0, "head": 0, "extra": 0, "layer": 1, "expert":
 # Always resident. The embedding also fixes ``module.device``, which
 # ``generate`` uses to place the input ids.
 _FORCED = {"embed", "norm"}
+# Left free on a unified-memory Mac: OS, KV cache, activations.
+UNIFIED_HEADROOM = 2 * 1024**3
 
 
 @dataclass
@@ -129,11 +131,12 @@ def budgets_for(
     keep = 1.0 - reserve_ratio
 
     if getattr(hardware, "unified", False) and max_vram_bytes is None and max_ram_bytes is None:
-        # One physical pool. Staging a copy on the CPU just to copy it back
-        # onto the GPU spends the same bytes twice and was the slow path.
-        # The whole pin budget stays on device.
-        pool = int(max(0, hardware.ram_free) * keep)
-        return pool, 0
+        # One physical pool, already the free memory psutil just reported.
+        # Two gigabytes stay with macOS, the KV cache, and activations.
+        # The rest is pinned on device. A 25% cut of that free number was
+        # leaving a 4.6 GB int4 model half on disk.
+        free = int(max(0, hardware.ram_free))
+        return max(0, free - UNIFIED_HEADROOM), 0
 
     if max_vram_bytes is not None:
         vram = max(0, int(max_vram_bytes))
