@@ -41,6 +41,49 @@ def test_int4_low_memory_keeps_layers_on_disk_and_stays_close(tmp_path):
         low.close()
 
 
+def test_mixed_placement_matches_the_resident_model(tmp_path):
+    """Disk layers must match a fully pinned run, including the dequant path MPS uses."""
+    source = tmp_path / "hf"
+    save_tiny_qwen(source)
+    ids = torch.tensor([[3, 4, 5, 6]])
+    for quant in (None, "int8", "int4"):
+        prepared = tmp_path / f"model-{quant or 'fp'}"
+        prepare(source, prepared, quant=quant, storage_dtype=torch.float32)
+        resident = FlowLLM(prepared, dtype="float32", attn_implementation="eager")
+        mixed = FlowLLM(
+            prepared,
+            dtype="float32",
+            attn_implementation="eager",
+            max_ram_bytes=1,
+            max_vram_bytes=0,
+        )
+        try:
+            assert mixed.plan.placement("layer_000") == "disk"
+            assert mixed.plan.counts()["ram"] >= 1
+            mixed.packed_compute = False
+            with torch.no_grad():
+                left = resident.model(input_ids=ids).logits.float()
+                right = mixed.model(input_ids=ids).logits.float()
+            cosine = F.cosine_similarity(left.reshape(1, -1), right.reshape(1, -1))
+            assert float(cosine) > 0.999, quant
+        finally:
+            resident.close()
+            mixed.close()
+
+
+def test_dequant_linear_keeps_bfloat16():
+    from flowllm.qlinear import int_linear
+    from flowllm.quant import quantize_tensor
+
+    torch.manual_seed(0)
+    weight = torch.randn(8, 32)
+    packed, scale, meta = quantize_tensor(weight, "int8")
+    hidden = torch.randn(2, 32, dtype=torch.bfloat16)
+    out = int_linear(hidden, packed, scale, meta)
+    assert out.dtype == torch.bfloat16
+    assert torch.isfinite(out).all()
+
+
 def test_pinned_int4_keeps_the_embedding_packed(tmp_path):
     source = tmp_path / "hf"
     quantized = tmp_path / "int4"

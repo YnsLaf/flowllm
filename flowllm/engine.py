@@ -93,13 +93,30 @@ class _FiniteLogits(LogitsProcessor):
 
 
 class _FirstToken(LogitsProcessor):
-    def __init__(self):
+    def __init__(self, device: torch.device | None = None):
+        self.device = device
         self.when: float | None = None
 
     def __call__(self, input_ids, scores):
         if self.when is None:
+            sync_device(self.device)
             self.when = time.perf_counter()
         return scores
+
+
+def sync_device(device: torch.device | None) -> None:
+    """Wait until queued GPU work has finished. CPU is a no-op.
+
+    Without this, MPS records the moment the kernel was *enqueued*. A
+    time-to-first-token of a few milliseconds was that enqueue, not the
+    result.
+    """
+    if device is None:
+        return
+    if device.type == "cuda" and torch.cuda.is_available():
+        torch.cuda.synchronize(device)
+    elif device.type == "mps" and hasattr(torch, "mps") and hasattr(torch.mps, "synchronize"):
+        torch.mps.synchronize()
 
 
 class FlowLLM:
@@ -321,7 +338,12 @@ class FlowLLM:
         return hook
 
     def _load_for_prefetch(self, name: str):
-        if self.manifest.quant and self.plan.placement(name) == "disk":
+        # Packed GEMV is the CPU kernel. On MPS the same bytes were being
+        # handed to a shader that mis-read signed int8 and did not cover
+        # every output row, so a streamed 7B produced garbage or NaNs while
+        # a fully resident run (plain dequant + GEMM) was fine. MPS and CUDA
+        # dequantize into the compute dtype and use the framework matmul.
+        if self.packed_compute and self.manifest.quant and self.plan.placement(name) == "disk":
             from .store import read_raw
 
             path = self.directory / self.manifest.shard(name).file
@@ -533,7 +555,8 @@ class FlowLLM:
         self._maybe_disable_predictor(ids)
         self.store.reset_counters()
         self.stats.reset()
-        timer = _FirstToken()
+        timer = _FirstToken(self.device)
+        sync_device(self.device)
         started = time.perf_counter()
         sequences = self._run_generate(
             ids,
@@ -545,6 +568,7 @@ class FlowLLM:
         )
         if stream:
             return sequences
+        sync_device(self.device)
         finished = time.perf_counter()
         return self._generation(sequences, prompt_len, started, finished, timer)
 
@@ -570,6 +594,9 @@ class FlowLLM:
             kwargs["past_key_values"] = make_int8_cache(self.model.config, bits=self.kv_bits)
 
         self._kick_first_disk()
+        import warnings
+
+        warnings.filterwarnings("ignore", message=".*generation flags are not valid.*")
         if not stream:
             with torch.no_grad():
                 output = self.model.generate(**kwargs)

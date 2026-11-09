@@ -23,12 +23,14 @@ from .ui import ACCENT
 
 
 @contextmanager
-def download_progress(console=None):
+def download_progress(console=None, on_progress=None):
     """Show hub downloads on one rich bar and silence the library's own bars.
 
-    With no console (tests, library calls) the hub bars are simply turned off.
+    With no console and no ``on_progress`` (tests, library calls) the hub
+    bars are simply turned off. ``hf_transfer`` is paused for the duration:
+    without a byte callback it leaves the bar at zero until the file ends.
     """
-    if console is None:
+    if console is None and on_progress is None:
         os.environ["HF_HUB_DISABLE_PROGRESS_BARS"] = "1"
         try:
             from huggingface_hub.utils import disable_progress_bars
@@ -39,45 +41,74 @@ def download_progress(console=None):
         yield None
         return
     os.environ["HF_HUB_DISABLE_PROGRESS_BARS"] = "0"
-    progress = Progress(
-        SpinnerColumn(style=ACCENT),
-        TextColumn("{task.description}"),
-        BarColumn(bar_width=28),
-        DownloadColumn(),
-        TimeRemainingColumn(),
-        console=console,
-        transient=False,
-    )
-    task = progress.add_task("download", total=None)
-    bridge = _Bridge(progress, task)
+    previous_transfer = os.environ.get("HF_HUB_ENABLE_HF_TRANSFER")
+    os.environ["HF_HUB_ENABLE_HF_TRANSFER"] = "0"
+    progress = None
+    task = None
+    if console is not None and on_progress is None:
+        from rich.progress import TransferSpeedColumn
+
+        progress = Progress(
+            SpinnerColumn(style=ACCENT),
+            TextColumn("{task.description}"),
+            BarColumn(bar_width=28),
+            DownloadColumn(),
+            TransferSpeedColumn(),
+            TimeRemainingColumn(),
+            console=console,
+            transient=False,
+        )
+        task = progress.add_task("download", total=None)
+        progress.start()
+    bridge = _Bridge(progress, task, on_progress)
     patched = _patch_hub_tqdm(bridge)
-    progress.start()
     try:
         yield progress
     finally:
-        progress.stop()
+        if progress is not None:
+            progress.stop()
         _restore_hub_tqdm(patched)
+        if previous_transfer is None:
+            os.environ.pop("HF_HUB_ENABLE_HF_TRANSFER", None)
+        else:
+            os.environ["HF_HUB_ENABLE_HF_TRANSFER"] = previous_transfer
 
 
 class _Bridge:
-    def __init__(self, progress: Progress, task_id: int):
+    def __init__(self, progress: Progress | None, task_id, on_progress=None):
         self.progress = progress
         self.task_id = task_id
+        self.on_progress = on_progress
+        self.completed = 0
+        self.total = None
+        self.desc = "download"
 
     def open(self, desc, total, initial) -> None:
         name = (desc or "download").strip()
         if len(name) > 48:
             name = "…" + name[-47:]
-        self.progress.reset(self.task_id)
-        self.progress.update(
-            self.task_id,
-            description=name,
-            total=total,
-            completed=initial or 0,
-        )
+        self.desc = name
+        self.total = total if isinstance(total, int) and total > 0 else None
+        self.completed = int(initial or 0)
+        self._paint()
 
-    def set(self, completed) -> None:
-        self.progress.update(self.task_id, completed=completed)
+    def add(self, n, total=None) -> None:
+        if total:
+            self.total = int(total)
+        if n:
+            self.completed += int(n)
+        self._paint()
+
+    def _paint(self) -> None:
+        if self.progress is not None and self.task_id is not None:
+            self.progress.update(
+                self.task_id,
+                description=self.desc,
+                total=self.total,
+                completed=self.completed,
+            )
+        if self.on_progress is not None:
+            self.on_progress(self.desc, self.completed, self.total)
 
 
 def _hub_tqdm_class():
@@ -89,41 +120,69 @@ def _hub_tqdm_class():
 
 
 def _patch_hub_tqdm(bridge: _Bridge):
-    cls = _hub_tqdm_class()
-    original = {"init": cls.__init__, "update": cls.update, "close": cls.close}
+    classes = []
+    for cls in (_hub_tqdm_class(), _auto_tqdm_class()):
+        if cls is None or cls in classes:
+            continue
+        classes.append(cls)
+    saved = []
+    for cls in classes:
+        saved.append((cls, cls.__init__, cls.update, cls.close))
 
-    def _init(self, *args, **kwargs):
-        desc = kwargs.get("desc")
-        total = kwargs.get("total")
-        initial = kwargs.get("initial") or 0
-        kwargs["disable"] = True
-        original["init"](self, *args, **kwargs)
-        self._flow_bridge = bridge
-        bridge.open(desc, total, initial)
+        def _init(self, *args, _orig=cls.__init__, **kwargs):
+            desc = kwargs.get("desc")
+            total = kwargs.get("total")
+            initial = kwargs.get("initial") or 0
+            kwargs["disable"] = True
+            _orig(self, *args, **kwargs)
+            self._flow_bridge = bridge
+            self._flow_n = int(getattr(self, "n", 0) or initial or 0)
+            bridge.open(desc or getattr(self, "desc", None), getattr(self, "total", None) or total, self._flow_n)
 
-    def _update(self, n=1):
-        original["update"](self, n)
-        bridge = getattr(self, "_flow_bridge", None)
-        if bridge is not None:
-            bridge.set(getattr(self, "n", 0))
+        def _update(self, n=1, _orig=cls.update, **kwargs):
+            try:
+                _orig(self, n, **kwargs)
+            except TypeError:
+                _orig(self, n)
+            amount = int(n or 0)
+            self._flow_n = int(getattr(self, "_flow_n", 0)) + amount
+            owner = getattr(self, "_flow_bridge", None)
+            if owner is not None:
+                seen = getattr(self, "n", None)
+                owner.completed = max(owner.completed, self._flow_n, int(seen or 0))
+                total = getattr(self, "total", None)
+                if total:
+                    owner.total = int(total)
+                owner._paint()
 
-    def _close(self):
-        bridge = getattr(self, "_flow_bridge", None)
-        if bridge is not None:
-            bridge.set(getattr(self, "n", 0))
-        original["close"](self)
+        def _close(self, _orig=cls.close, **kwargs):
+            owner = getattr(self, "_flow_bridge", None)
+            if owner is not None:
+                owner._paint()
+            try:
+                _orig(self, **kwargs)
+            except TypeError:
+                _orig(self)
 
-    cls.__init__ = _init
-    cls.update = _update
-    cls.close = _close
-    return original
+        cls.__init__ = _init
+        cls.update = _update
+        cls.close = _close
+    return saved
 
 
-def _restore_hub_tqdm(original) -> None:
-    cls = _hub_tqdm_class()
-    cls.__init__ = original["init"]
-    cls.update = original["update"]
-    cls.close = original["close"]
+def _auto_tqdm_class():
+    try:
+        from tqdm.auto import tqdm as auto_tqdm
+    except Exception:
+        return None
+    return auto_tqdm
+
+
+def _restore_hub_tqdm(saved) -> None:
+    for cls, init, update, close in saved:
+        cls.__init__ = init
+        cls.update = update
+        cls.close = close
 
 
 def load_tokenizer(source, trust_remote_code: bool = False, **kwargs):

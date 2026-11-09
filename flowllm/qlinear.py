@@ -15,7 +15,6 @@ import shutil
 import torch
 import torch.nn.functional as F
 
-from .mps_gemv import gemv as mps_gemv
 from .native import gemv as cpu_gemv
 from .quant import dequantize_tensor
 
@@ -34,13 +33,11 @@ def int_linear(x: torch.Tensor, packed: torch.Tensor, scale: torch.Tensor, meta:
 
 
 def _dispatch(flat: torch.Tensor, packed: torch.Tensor, scale: torch.Tensor, meta: dict) -> torch.Tensor:
-    if flat.shape[0] > 48:
-        return _dequant_linear(flat, packed, scale, meta)
-    if flat.device.type == "mps":
-        moved = _to(flat, packed, scale, flat.device)
-        got = mps_gemv(*moved, meta)
-        if got is not None:
-            return got
+    # MPS inference does not use the scalar Metal GEMV. That shader's grid
+    # follows the first buffer (the activation, length K) so rows past K stay
+    # uninitialized, and Apple's char is unsigned so int8 codes come out
+    # wrong. Dequantizing into the activation dtype matches a resident layer.
+    if flat.shape[0] > 48 or flat.device.type == "mps":
         return _dequant_linear(flat, packed, scale, meta)
     if flat.device.type == "cuda":
         got = _cuda_gemv(flat, packed, scale, meta)
@@ -55,9 +52,10 @@ def _to(flat, packed, scale, device):
 
 
 def _dequant_linear(flat, packed, scale, meta):
-    weight = dequantize_tensor(packed, scale, meta, dtype=torch.float16)
-    weight = weight.to(device=flat.device)
-    return F.linear(flat.to(dtype=torch.float16), weight)
+    dtype = flat.dtype if flat.is_floating_point() else torch.float32
+    weight = dequantize_tensor(packed, scale, meta, dtype=dtype)
+    weight = weight.to(device=flat.device, dtype=dtype).contiguous()
+    return F.linear(flat.to(dtype=dtype).contiguous(), weight)
 
 
 def _cuda_gemv(flat, packed, scale, meta):

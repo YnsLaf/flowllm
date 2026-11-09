@@ -129,12 +129,11 @@ def budgets_for(
     keep = 1.0 - reserve_ratio
 
     if getattr(hardware, "unified", False) and max_vram_bytes is None and max_ram_bytes is None:
-        # One physical pool. Half stays on the GPU, half is staged from CPU
-        # storage in the same memory. The two budgets sum to the pool.
+        # One physical pool. Staging a copy on the CPU just to copy it back
+        # onto the GPU spends the same bytes twice and was the slow path.
+        # The whole pin budget stays on device.
         pool = int(max(0, hardware.ram_free) * keep)
-        vram = pool // 2
-        ram = pool - vram
-        return vram, ram
+        return pool, 0
 
     if max_vram_bytes is not None:
         vram = max(0, int(max_vram_bytes))

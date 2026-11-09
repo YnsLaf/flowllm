@@ -15,18 +15,33 @@ from transformers import LogitsProcessor, LogitsProcessorList
 
 
 class _FirstToken(LogitsProcessor):
-    def __init__(self):
+    def __init__(self, device: torch.device | None = None):
+        self.device = device
         self.when: float | None = None
         self.steps = 0
 
     def __call__(self, input_ids, scores):
         if self.when is None:
+            _sync(self.device)
             self.when = time.perf_counter()
         self.steps += 1
         return scores
 
 
+def _sync(device: torch.device | None) -> None:
+    if device is None:
+        return
+    if device.type == "cuda" and torch.cuda.is_available():
+        torch.cuda.synchronize(device)
+    elif device.type == "mps" and hasattr(torch, "mps") and hasattr(torch.mps, "synchronize"):
+        torch.mps.synchronize()
+
+
 def main(argv: list[str] | None = None) -> int:
+    import warnings
+
+    warnings.filterwarnings("ignore", message=".*generation flags are not valid.*")
+    os.environ.setdefault("TRANSFORMERS_VERBOSITY", "error")
     parser = argparse.ArgumentParser()
     parser.add_argument("--backend", required=True, choices=("transformers", "flowllm", "airllm"))
     parser.add_argument("--model", required=True)
@@ -70,7 +85,7 @@ def run_transformers(args) -> dict:
     model = load_causal_lm(args.model, dtype, attn_implementation="eager")
     model.eval()
     ids = _prompt_ids(tokenizer, args.prompt)
-    _warmup_hf(model, ids, tokenizer)
+    _warmup_hf(model, ids, tokenizer, args.tokens)
     return _timed_hf(model, tokenizer, ids, args.tokens, dtype=args.dtype)
 
 
@@ -94,7 +109,8 @@ def run_flowllm(args) -> dict:
         predict_budget=args.budget,
         attn_implementation=args.attn,
     )
-    engine.generate(prompt=args.prompt, max_new_tokens=1, temperature=0.0)
+    # One short generate compiles the device kernels. The timed call is the next one.
+    engine.generate(prompt=args.prompt, max_new_tokens=max(4, min(8, args.tokens)), temperature=0.0)
     generated = engine.generate(prompt=args.prompt, max_new_tokens=args.tokens, temperature=0.0)
     engine.close()
     return {
@@ -133,7 +149,7 @@ def run_airllm(args) -> dict:
     model = AutoModel.from_pretrained(args.model, **kwargs)
     tokenizer = model.tokenizer
     ids = _prompt_ids(tokenizer, args.prompt)
-    _warmup_hf(model, ids, tokenizer)
+    _warmup_hf(model, ids, tokenizer, args.tokens)
     measured = _timed_hf(model, tokenizer, ids, args.tokens)
     # Only claim a dtype we actually passed. Otherwise the checkpoint default stands.
     measured["dtype"] = args.dtype if "dtype" in kwargs else "checkpoint-default"
@@ -141,22 +157,25 @@ def run_airllm(args) -> dict:
     return measured
 
 
-def _warmup_hf(model, ids, tokenizer) -> None:
+def _warmup_hf(model, ids, tokenizer, tokens: int = 8) -> None:
     pad, eos = _stops(tokenizer)
     with torch.no_grad():
         model.generate(
             ids,
-            max_new_tokens=1,
+            max_new_tokens=max(4, tokens),
             do_sample=False,
             use_cache=True,
             pad_token_id=pad,
             eos_token_id=eos,
         )
+    _sync(getattr(model, "device", None))
 
 
 def _timed_hf(model, tokenizer, ids, tokens, dtype=None) -> dict:
     pad, eos = _stops(tokenizer)
-    timer = _FirstToken()
+    device = getattr(model, "device", None)
+    timer = _FirstToken(device if isinstance(device, torch.device) else None)
+    _sync(timer.device)
     started = time.perf_counter()
     with torch.no_grad():
         output = model.generate(
@@ -168,6 +187,7 @@ def _timed_hf(model, tokenizer, ids, tokens, dtype=None) -> dict:
             eos_token_id=eos,
             logits_processor=LogitsProcessorList([timer]),
         )
+    _sync(timer.device)
     finished = time.perf_counter()
     row = output[0].detach().cpu().tolist() if hasattr(output, "shape") else output.sequences[0].detach().cpu().tolist()
     new_ids = row[ids.shape[-1] :]
