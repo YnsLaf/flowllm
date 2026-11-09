@@ -1,0 +1,67 @@
+# llama.cpp as a compute backend
+
+llama.cpp is MIT-licensed. flowllm does not vendor it. The binding is the optional package `llama-cpp-python`. The rest of flowllm installs and runs without it, and without a compiler.
+
+## What was evaluated
+
+Four ways to put llama.cpp under the existing streaming engine were checked against the current C API and `llama-cpp-python`.
+
+**Per-layer load and evict.** Not available. `llama_model_load` builds the whole model. There is no supported call that means "map layer 12, run it, free it" while flowllm's prefetch thread owns the schedule. Driving that from Python would mean forking ggml and calling its graph API ourselves. That is the same class of bug as the Metal GEMV: a private kernel with no numerical check against the library. It is not the path here.
+
+**mmap and partial residency.** This is the path llama.cpp actually ships. `use_mmap=True` (the default) maps the GGUF and faults pages when a tensor is read. `use_mlock=True` pins those pages. `n_gpu_layers` copies that many transformer blocks onto the GPU backend. On a Mac that backend is Metal, which is the reason to use llama.cpp at all: its Metal kernels, not ours.
+
+A dense model multiplies every layer on every token. mmap does not leave unused layers on the SSD, because none of them are unused. If the file fits in RAM, the pages stay hot. If it does not, the OS pages them in and out. That is slower than flowllm's one-shard window, and it is still the mechanism llama.cpp provides for a model larger than RAM. MoE models are the case where mmap skips experts. Qwen2.5 is dense.
+
+**Convert flowllm prepare output to GGUF.** Not a faithful conversion. flowllm int4 is groups of 128 with a scale and a minimum, stored in safetensors. llama.cpp Q4_K is a different layout. Loading one as the other would be a silent wrong answer. `flowllm prepare` stays the safetensors path. `--backend llamacpp` reads a `.gguf` only.
+
+**`n_gpu_layers` plus mmap.** This is the viable path, and it is what `--backend llamacpp` does.
+
+## What the backend does
+
+At load, flowllm reads the file size and `{architecture}.block_count` from the GGUF header. It does not read the tensor payload to do that. The pin budget is the same unified-memory budget as the safetensors planner (free or inactive memory, minus the OS reserve, minus 1 GB), unless `--max-ram` is set.
+
+| File vs budget | mmap | mlock | n_gpu_layers |
+| --- | --- | --- | --- |
+| Fits, GPU present | yes | yes | all (`-1`) |
+| Fits, CPU only | yes | yes | 0 |
+| Larger than the budget, GPU present, layer count known | yes | no | as many blocks as the budget can hold |
+| Larger than the budget, layer count unknown | yes | no | 0 |
+
+mlock is refused when the file is larger than the budget. Locking a 20 GB file on a 16 GB machine fails or swaps immediately.
+
+`posix_fadvise(SEQUENTIAL)` is applied before load where the OS has it (Linux). macOS does not, so that call is a no-op there. llama.cpp's own readahead still runs.
+
+The Python object is `llama_cpp.Llama`. Generation uses its completion call. tok/s is `n_eval / t_eval_ms` and TTFT is `t_p_eval_ms` from `llama_perf_context`. If that struct is missing, tok/s falls back to completion tokens over wall time, and TTFT stays empty rather than a made-up number.
+
+## 14B and 32B on 16 GB
+
+`bartowski/Qwen2.5-14B-Instruct-GGUF` file `Qwen2.5-14B-Instruct-Q4_K_M.gguf` is one file. Its content-length on the Hub is 8,988,110,976 bytes (8.99 GB). That fits in 16 GB of RAM and does not fit in a pin budget of about 6 GB (what ~7 GB free becomes after the 1 GB headroom). The plan therefore leaves mlock off and puts on the GPU only as many blocks as the budget holds. The rest of the file is mmap'd. Because the model is dense, those CPU blocks are still touched every token. If the machine can hold the 8.99 GB working set, it will. If it cannot, it will page.
+
+Qwen2.5-32B Q4_K_M is about 20 GB. The same plan applies, and on 16 GB a dense 20 GB file will page. `--big` does not download the 32B file.
+
+`--big` does not run `flowllm prepare` on Qwen2.5-14B. That prepare downloads the float16 checkpoint, which is about 28 GB, and holds it in RAM. The 14B target in the selftest is the 8.99 GB GGUF through this backend.
+
+## Install
+
+```bash
+pip install 'flowllm[llamacpp]'
+```
+
+A Mac that should use Metal builds the binding from source:
+
+```bash
+CMAKE_ARGS="-DGGML_METAL=on" pip install llama-cpp-python
+```
+
+There is no Metal wheel in the default `pip install llama-cpp-python` for every macOS version. If the import fails, `flowllm chat --backend llamacpp` stops with that reason, and the selftest row is skipped. The safetensors engine is unchanged.
+
+## Commands
+
+```bash
+flowllm chat ~/models/Qwen2.5-7B-Instruct-Q4_K_M.gguf --backend llamacpp
+flowllm selftest --big
+```
+
+`--backend llamacpp` does not accept a `flowllm prepare` directory. The default backend is still the safetensors engine.
+
+No tok/s is claimed here. This machine has no Metal GPU, and llama-cpp-python was not built on it.
