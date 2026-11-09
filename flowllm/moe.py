@@ -75,6 +75,9 @@ def _wrap_expert(original, module, shard: str, layer_idx: int, expert_idx: int, 
             return original(*args, **kwargs)
         finally:
             if loaded:
+                for linear, previous in getattr(module, "_flow_packed", None) or ():
+                    linear.forward = previous
+                module._flow_packed = None
                 from .weights import release_module
 
                 release_module(module)

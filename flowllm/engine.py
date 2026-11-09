@@ -9,10 +9,15 @@ from pathlib import Path
 import torch
 from transformers import LogitsProcessor, LogitsProcessorList
 
-from .hardware import Hardware, default_compute_dtype, detect, parse_dtype
+from .download import load_tokenizer
+from .hardware import Hardware, default_compute_dtype, detect, dtype_name, parse_dtype
+from .kv import make_int8_cache
 from .manifest import Manifest, is_prepared
 from .moe import install_moe
+from .packed import PackedEmbedding, PackedLMHead
 from .planner import budgets_for, plan_shards
+from .quant import packed_bytes
+from .sparsity import install_cats
 from .predictor import (
     PredictorSet,
     coalesce_ranges,
@@ -21,7 +26,7 @@ from .predictor import (
     swiglu,
 )
 from .prefetch import Prefetcher
-from .store import ShardStore
+from .store import ShardStore, read_raw
 from .weights import assign_tensors, release_keys, revive_rope
 
 
@@ -63,6 +68,30 @@ class Generation:
     disk_bytes: int
 
 
+class _FiniteLogits(LogitsProcessor):
+    """Turn a raw multinomial crash into a dtype/device diagnosis."""
+
+    def __init__(self, dtype: str, device: torch.device):
+        self.dtype = dtype
+        self.device = device
+
+    def __call__(self, input_ids, scores):
+        if torch.isfinite(scores).all():
+            return scores
+        n_nan = int(torch.isnan(scores).sum().item())
+        n_inf = int(torch.isinf(scores).sum().item())
+        hint = ""
+        if self.device.type == "mps" and self.dtype == "float16":
+            hint = (
+                " float16 on Apple Silicon overflows on models this deep."
+                " Run again with --dtype bfloat16, or --dtype float32."
+            )
+        raise RuntimeError(
+            f"Logits are not finite ({n_nan} NaN, {n_inf} inf)"
+            f" on {self.device} in {self.dtype}.{hint}"
+        )
+
+
 class _FirstToken(LogitsProcessor):
     def __init__(self):
         self.when: float | None = None
@@ -88,11 +117,17 @@ class FlowLLM:
         dtype: str | None = None,
         max_ram_bytes: int | None = None,
         max_vram_bytes: int | None = None,
+        max_resident_layers: int | None = None,
+        kv_bits: int = 16,
+        low_memory: bool = False,
+        sparse: str | None = None,
+        sparse_keep: float = 0.5,
         prefetch: bool = True,
         predictor: bool = False,
+        auto_predictor: bool = False,
         predict_budget: float = 0.5,
         measure_sparsity: bool = False,
-        attn_implementation: str = "eager",
+        attn_implementation: str = "sdpa",
         trace: bool = False,
         trust_remote_code: bool = False,
         on_step=None,
@@ -107,8 +142,22 @@ class FlowLLM:
         self.hardware: Hardware = detect(device)
         self.device = torch.device(self.hardware.device)
         self.dtype = parse_dtype(dtype) if dtype else default_compute_dtype(self.hardware)
+        # Packed cost has to be known before the planner runs.
+        self.packed_compute = bool(self.manifest.quant) and self.device.type == "cpu"
+        if low_memory and max_resident_layers is None:
+            max_resident_layers = 0
+        if low_memory and kv_bits == 16:
+            kv_bits = 8
+        self.low_memory = low_memory
+        self.sparse = sparse
+        self.sparse_keep = sparse_keep
+        self.max_resident_layers = max_resident_layers
+        self.kv_bits = kv_bits
         self.prefetch_enabled = prefetch
         self.predict_budget = float(predict_budget)
+        self.auto_predictor = auto_predictor
+        self.predictor_disabled = False
+        self._predictor_probed = False
         self.measure_sparsity = measure_sparsity
         self.trace = trace
         self.stats = RuntimeStats()
@@ -121,10 +170,12 @@ class FlowLLM:
             vram_budget,
             ram_budget,
             dtype_bytes=self.dtype.itemsize,
+            max_layers=max_resident_layers,
+            cost_of=self._shard_cost,
         )
         self.store = ShardStore(directory, self.manifest)
-        self.layer_prefetch = Prefetcher(self.store.load, enabled=prefetch)
-        self.expert_prefetch = Prefetcher(self.store.load, enabled=prefetch)
+        self.layer_prefetch = Prefetcher(self._load_for_prefetch, enabled=prefetch)
+        self.expert_prefetch = Prefetcher(self._load_for_prefetch, enabled=prefetch)
         self.stream_order = [
             shard.name for shard in self.manifest.shards if shard.kind != "expert"
         ]
@@ -142,25 +193,70 @@ class FlowLLM:
         self.model, self.tokenizer = _build_shell(
             directory, attn_implementation, trust_remote_code
         )
+        self.attn_implementation = getattr(self.model, "_flow_attn", attn_implementation)
         self.model.eval()
+        self.packed_embed = None
+        # On CPU a packed GEMV matches float16 GEMM and never writes W.
+        # Other devices expand a resident matrix once; streamed layers still
+        # go through int_linear, which dequantizes onto that device.
+        if self.packed_compute:
+            self._install_packed_io()
         install_moe(self.model, self)
         install_predictor(self.model, self)
+        if sparse == "cats":
+            install_cats(self.model, sparse_keep)
         self._install_stream_hooks()
         self._pin(on_step)
-        if self.manifest.tie_word_embeddings:
+        if self.manifest.tie_word_embeddings and self.packed_embed is None:
             self.model.tie_weights()
         revive_rope(self.model, self.device)
         self.store.reset_counters()
         self.stats.reset()
 
     # -- memory movement --------------------------------------------------
+    def _shard_cost(self, shard) -> int:
+        if self.packed_compute:
+            return packed_bytes(shard.numel, self.manifest.quant)
+        if self.manifest.quant and shard.kind in {"embed", "head"}:
+            return packed_bytes(shard.numel, self.manifest.quant)
+        return shard.numel * self.dtype.itemsize
+
+    def _install_packed_io(self) -> None:
+        shard = self.manifest.shard("embed")
+        tensors, meta = read_raw(self.directory / shard.file)
+        key = next(
+            name
+            for name in tensors
+            if name.endswith("embed_tokens.weight") and not name.endswith("__scale")
+        )
+        padding = getattr(self.model.config, "pad_token_id", None)
+        packed = PackedEmbedding(
+            tensors[key],
+            tensors[key + "__scale"],
+            meta[key],
+            self.dtype,
+            padding_idx=padding,
+        )
+        self.model.model.embed_tokens = packed
+        if self.manifest.tie_word_embeddings:
+            self.model.lm_head = PackedLMHead(packed)
+        self.packed_embed = packed
+
     def _pin(self, on_step) -> None:
-        resident = [s for s in self.manifest.shards if self.plan.placement(s.name) != "disk"]
+        resident = [
+            shard
+            for shard in self.manifest.shards
+            if self.plan.placement(shard.name) != "disk"
+            and not (self.packed_embed is not None and shard.kind in {"embed", "head"})
+        ]
         total = len(resident)
         for index, shard in enumerate(resident):
             if on_step is not None:
                 on_step(index, total, shard.name)
-            tensors = self.store.load(shard.name, skip_neuron_rows=True)
+            if self.packed_compute and shard.kind in {"layer", "expert"}:
+                self._pin_packed(shard)
+                continue
+            tensors = self.store.load(shard.name, skip_neuron_rows=True, dtype=self.dtype)
             where = self.plan.placement(shard.name)
             if where == "vram" or self.device.type == "cpu":
                 assign_tensors(self.model, tensors, self.device, self.dtype)
@@ -168,6 +264,20 @@ class FlowLLM:
                 self._cpu_cache[shard.name] = _cast_map(tensors, torch.device("cpu"), self.dtype)
         if on_step is not None:
             on_step(total, total, "ready")
+
+    def _pin_packed(self, shard) -> None:
+        """Keep a resident quantized layer packed and point its linears at the GEMV."""
+        from .qlinear import bind_packed_weights
+        from .store import read_raw
+
+        tensors, meta = read_raw(self.directory / shard.file)
+        plain = {
+            key: value
+            for key, value in tensors.items()
+            if key not in meta and not key.endswith("__scale") and not key.endswith(".neuron_rows")
+        }
+        assign_tensors(self.model, plain, self.device, self.dtype)
+        bind_packed_weights(self.model, tensors, meta)
 
     def _install_stream_hooks(self) -> None:
         modules = {
@@ -198,6 +308,9 @@ class FlowLLM:
 
     def _make_post(self, name: str):
         def hook(module, args, output):
+            for linear, previous in getattr(module, "_flow_packed", None) or ():
+                linear.forward = previous
+            module._flow_packed = None
             keys = getattr(module, "_flow_keys", None)
             if keys:
                 release_keys(self.model, keys)
@@ -205,11 +318,39 @@ class FlowLLM:
 
         return hook
 
+    def _load_for_prefetch(self, name: str):
+        if self.manifest.quant and self.plan.placement(name) == "disk":
+            from .store import read_raw
+
+            path = self.directory / self.manifest.shard(name).file
+            from .io_advice import advise_sequential
+
+            advise_sequential(path)
+            with self.store._lock:
+                self.store.loads += 1
+            return read_raw(path)
+        return self.store.load(name, dtype=self.dtype)
+
     def _ensure_layer(self, name: str, module) -> None:
         where = self.plan.placement(name)
         if where == "disk":
-            tensors = self._without_sparse_mlp(name, self.layer_prefetch.take(name))
-            module._flow_keys = assign_tensors(self.model, tensors, self.device, self.dtype)
+            loaded = self.layer_prefetch.take(name)
+            if isinstance(loaded, tuple):
+                tensors, meta = loaded
+                plain = {
+                    key: value
+                    for key, value in tensors.items()
+                    if key not in meta and not key.endswith("__scale") and not key.endswith(".neuron_rows")
+                }
+                plain = self._without_sparse_mlp(name, plain)
+                module._flow_keys = assign_tensors(self.model, plain, self.device, self.dtype)
+                from .qlinear import bind_packed_weights
+
+                module._flow_packed = bind_packed_weights(self.model, tensors, meta)
+            else:
+                tensors = self._without_sparse_mlp(name, loaded)
+                module._flow_keys = assign_tensors(self.model, tensors, self.device, self.dtype)
+                module._flow_packed = None
         elif where == "ram" and self.device.type != "cpu":
             tensors = self._cpu_cache[name]
             module._flow_keys = assign_tensors(self.model, tensors, self.device, self.dtype)
@@ -250,7 +391,20 @@ class FlowLLM:
             assign_tensors(self.model, self._cpu_cache[name], self.device, self.dtype)
             return True
         loader = self.expert_prefetch if "_expert_" in name else self.layer_prefetch
-        assign_tensors(self.model, loader.take(name), self.device, self.dtype)
+        loaded = loader.take(name)
+        if isinstance(loaded, tuple):
+            tensors, meta = loaded
+            plain = {
+                key: value
+                for key, value in tensors.items()
+                if key not in meta and not key.endswith("__scale")
+            }
+            assign_tensors(self.model, plain, self.device, self.dtype)
+            from .qlinear import bind_packed_weights
+
+            module._flow_packed = bind_packed_weights(self.model, tensors, meta)
+        else:
+            assign_tensors(self.model, loaded, self.device, self.dtype)
         return True
 
     def arm_experts(self, layer: int, hits: list[int], num_experts: int) -> None:
@@ -318,9 +472,9 @@ class FlowLLM:
         try:
             gates, ups, downs = [], [], []
             for start, end in coalesce_ranges(sorted(neurons)):
-                gates.append(reader.rows(gate, start, end))
-                ups.append(reader.rows(up, start, end))
-                downs.append(reader.rows(rows, start, end))
+                gates.append(reader.rows(gate, start, end, dtype=self.dtype))
+                ups.append(reader.rows(up, start, end, dtype=self.dtype))
+                downs.append(reader.rows(rows, start, end, dtype=self.dtype))
             self.stats.bundle_reads += reader.reads
         finally:
             reader.close()
@@ -328,6 +482,36 @@ class FlowLLM:
         return torch.cat(gates, dim=0), torch.cat(ups, dim=0), down_t.transpose(0, 1).contiguous()
 
     # -- generation -------------------------------------------------------
+    def _maybe_disable_predictor(self, ids: torch.Tensor) -> None:
+        """Drop the learned sparse FFN when a one-token probe is slower than dense."""
+        if not self.auto_predictor or self._predictor_probed or not self.predictors.layers:
+            return
+        self._predictor_probed = True
+        sample = ids[:, :1].to(self.device)
+
+        def elapsed():
+            started = time.perf_counter()
+            with torch.no_grad():
+                self.model(sample)
+            return time.perf_counter() - started
+
+        sparse_s = elapsed()
+        swapped = []
+        for layer in self.model.model.layers:
+            mlp = getattr(layer, "mlp", None)
+            dense = getattr(mlp, "_flow_dense_forward", None) if mlp is not None else None
+            if dense is None:
+                continue
+            swapped.append((mlp, mlp.forward))
+            mlp.forward = dense
+        dense_s = elapsed()
+        if sparse_s <= dense_s * 0.95:
+            for mlp, forward in swapped:
+                mlp.forward = forward
+            self.predictor_disabled = False
+            return
+        self.predictor_disabled = True
+
     def prefill(self, input_ids: torch.Tensor):
         self._kick_first_disk()
         with torch.no_grad():
@@ -344,6 +528,7 @@ class FlowLLM:
     ):
         ids = self._input_ids(prompt, input_ids)
         prompt_len = int(ids.shape[-1])
+        self._maybe_disable_predictor(ids)
         self.store.reset_counters()
         self.stats.reset()
         timer = _FirstToken()
@@ -368,7 +553,10 @@ class FlowLLM:
             max_new_tokens=max_new_tokens,
             do_sample=temperature > 0,
             use_cache=True,
-            logits_processor=LogitsProcessorList([timer]),
+            logits_processor=LogitsProcessorList([
+                timer,
+                _FiniteLogits(dtype_name(self.dtype), self.device),
+            ]),
             pad_token_id=pad_id,
         )
         if eos_id is not None:
@@ -376,6 +564,8 @@ class FlowLLM:
         if temperature > 0:
             kwargs["temperature"] = temperature
             kwargs["top_p"] = top_p
+        if self.kv_bits in (4, 8):
+            kwargs["past_key_values"] = make_int8_cache(self.model.config, bits=self.kv_bits)
 
         self._kick_first_disk()
         if not stream:
@@ -480,19 +670,30 @@ class FlowLLM:
 
 
 def _build_shell(directory: Path, attn_implementation: str, trust_remote_code: bool):
-    from transformers import AutoConfig, AutoModelForCausalLM, AutoTokenizer
+    from transformers import AutoConfig, AutoModelForCausalLM
 
     config = AutoConfig.from_pretrained(directory, trust_remote_code=trust_remote_code)
-    try:
-        config._attn_implementation = attn_implementation
-    except Exception:
-        pass
-    with torch.device("meta"):
-        model = AutoModelForCausalLM.from_config(
-            config,
-            attn_implementation=attn_implementation,
-            trust_remote_code=trust_remote_code,
-        )
+    last_error = None
+    for impl in (attn_implementation, "sdpa", "eager"):
+        try:
+            config._attn_implementation = impl
+        except Exception:
+            pass
+        try:
+            with torch.device("meta"):
+                model = AutoModelForCausalLM.from_config(
+                    config,
+                    attn_implementation=impl,
+                    trust_remote_code=trust_remote_code,
+                )
+            model._flow_attn = impl
+            return _finish_shell(model, directory, trust_remote_code)
+        except Exception as exc:
+            last_error = exc
+    raise RuntimeError(f"Could not build the model shell ({last_error}).")
+
+
+def _finish_shell(model, directory: Path, trust_remote_code: bool):
     # from_config builds a default GenerationConfig and drops the checkpoint's
     # (repetition penalty, eos list, sampling defaults). generate() would then
     # disagree with transformers on the same weights.
@@ -501,10 +702,7 @@ def _build_shell(directory: Path, attn_implementation: str, trust_remote_code: b
         from transformers import GenerationConfig
 
         model.generation_config = GenerationConfig.from_pretrained(directory)
-    try:
-        tokenizer = AutoTokenizer.from_pretrained(directory, trust_remote_code=trust_remote_code)
-    except Exception:
-        tokenizer = None
+    tokenizer = load_tokenizer(directory, trust_remote_code=trust_remote_code)
     return model, tokenizer
 
 

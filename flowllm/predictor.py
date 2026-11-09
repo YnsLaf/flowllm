@@ -171,6 +171,7 @@ def install_predictor(model, runtime) -> int:
         if runtime.predictors.get(index) is None:
             continue
         mlp._flow_layer_index = index
+        mlp._flow_dense_forward = mlp.forward
         mlp.forward = _make_forward(mlp, index, runtime)
         installed += 1
     return installed

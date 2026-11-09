@@ -14,9 +14,10 @@ import torch
 class Hardware:
     """A snapshot of the compute device and the memory around it.
 
-    On Apple Silicon, CPU and GPU share one pool, so ``vram_free`` is a
-    portion of system RAM and ``ram_free`` is left at zero for the planner.
-    Counting both would pin the same bytes twice.
+    On Apple Silicon, CPU and GPU share one pool (``unified``). The planner
+    splits that pool into an on-device part and a staged part. It does not
+    report the RAM tier as zero, and it does not add the two parts on top of
+    each other.
     """
 
     backend: str
@@ -27,6 +28,7 @@ class Hardware:
     ram_total: int
     ram_free: int
     processor: str
+    unified: bool = False
 
     def describe(self) -> str:
         parts = [self.processor or platform.processor() or self.backend]
@@ -49,12 +51,12 @@ def detect(device: str | None = None) -> Hardware:
 
     ram_total = int(ram.total)
     ram_free = int(ram.available)
-    if backend == "mps":
-        # One physical pool. The planner spends it as "vram" and does not
-        # also fill a RAM cache from the same bytes.
+    unified = backend == "mps"
+    if unified:
+        # Same bytes as system RAM. Kept equal so a display can show the pool;
+        # budgets_for is what actually splits it without double counting.
         vram_total = ram_total
         vram_free = ram_free
-        ram_free = 0
 
     return Hardware(
         backend=backend,
@@ -65,6 +67,7 @@ def detect(device: str | None = None) -> Hardware:
         ram_total=ram_total,
         ram_free=ram_free,
         processor=processor,
+        unified=unified,
     )
 
 
@@ -82,7 +85,10 @@ def default_compute_dtype(hardware: Hardware, requested: str | None = None) -> t
             return torch.bfloat16
         return torch.float16
     if hardware.backend == "mps":
-        return torch.float16
+        # float16 matmul on MPS overflows on deeper models (Qwen2 7B produced
+        # NaN logits). bfloat16 keeps the range; float32 is the fallback when
+        # this torch build cannot do bfloat16 on the GPU.
+        return torch.bfloat16 if _mps_bf16_works() else torch.float32
     return torch.float16
 
 
@@ -108,6 +114,18 @@ def dtype_name(dtype: torch.dtype) -> str:
         torch.float16: "float16",
         torch.bfloat16: "bfloat16",
     }.get(dtype, str(dtype).replace("torch.", ""))
+
+
+def _mps_bf16_works() -> bool:
+    mps = getattr(torch.backends, "mps", None)
+    if mps is None or not mps.is_available():
+        return False
+    try:
+        sample = torch.ones(8, 8, device="mps", dtype=torch.bfloat16)
+        product = sample @ sample
+        return bool(torch.isfinite(product).all().item())
+    except Exception:
+        return False
 
 
 def _auto_device() -> str:

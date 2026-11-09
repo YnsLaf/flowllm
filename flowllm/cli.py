@@ -16,7 +16,10 @@ CACHE = Path.home() / ".cache" / "flowllm"
 
 
 def main(argv: list[str] | None = None) -> int:
+    if argv is None:
+        argv = sys.argv[1:]
     parser = build_parser()
+    parser.suggestion = suggest_command(argv)
     args = parser.parse_args(argv)
     if args.command is None:
         welcome(console(), animate=False if args.no_banner else None)
@@ -33,11 +36,45 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
 
-def build_parser() -> argparse.ArgumentParser:
+COMMANDS = ("info", "prepare", "plan", "chat", "predictor", "bench")
+
+
+class _Parser(argparse.ArgumentParser):
+    suggestion: str | None = None
+
+    def error(self, message: str) -> None:
+        self.print_usage(sys.stderr)
+        hint = f"\ndid you mean: {self.suggestion}" if self.suggestion else ""
+        self.exit(2, f"{self.prog}: error: {message}{hint}\n")
+
+
+def suggest_command(argv: list[str]) -> str | None:
+    """Turn ``chat/qwen`` or a near-miss into a command the user can run."""
+    if not argv or argv[0].startswith("-"):
+        return None
+    token = argv[0]
+    if token in COMMANDS:
+        return None
+    if "/" in token or "\\" in token:
+        head, tail = re.split(r"[/\\]", token, maxsplit=1)
+        if head in COMMANDS:
+            if head == "chat" and "/" not in tail and "\\" not in tail:
+                tail = f"models/{tail}"
+            return f"flowllm {head} {tail}"
+    import difflib
+
+    match = difflib.get_close_matches(token, COMMANDS, n=1, cutoff=0.6)
+    if not match:
+        return None
+    rest = " ".join(argv[1:])
+    return f"flowllm {match[0]}" + (f" {rest}" if rest else "")
+
+
+def build_parser() -> _Parser:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--no-banner", action="store_true", help="skip the startup animation")
     common.add_argument("--debug", action="store_true", help="print a traceback on failure")
-    parser = argparse.ArgumentParser(
+    parser = _Parser(
         prog="flowllm",
         description="Run a Hugging Face model by pinning the layers that fit and streaming the rest.",
         parents=[common],
@@ -90,8 +127,17 @@ def build_parser() -> argparse.ArgumentParser:
     bench.add_argument("--dtype", default="float16")
     bench.add_argument("--skip-airllm", action="store_true")
     bench.add_argument("--airllm-python", default=None, help="interpreter that has airllm installed")
-    bench.add_argument("--max-ram", type=parse_bytes, default=None, help="RAM cap for the streaming run")
+    bench.add_argument("--max-ram", type=parse_bytes, default=None, help="RAM cap for one streaming point")
+    bench.add_argument("--repeats", type=int, default=3)
+    bench.add_argument("--long-tokens", type=int, default=256, help="prompt length for the prefill timing")
     bench.set_defaults(func=cmd_bench)
+
+    tune = sub.add_parser("tune", parents=[common], help="try a few switches and keep the fast accurate one")
+    tune.add_argument("model", help="prepared model directory")
+    tune.add_argument("--prompt", default="Explain what a transformer layer does in two short sentences.")
+    tune.add_argument("--tokens", type=int, default=8)
+    tune.add_argument("--min-agreement", type=float, default=0.9)
+    tune.set_defaults(func=cmd_tune)
     return parser
 
 
@@ -100,6 +146,9 @@ def _add_runtime_flags(parser: argparse.ArgumentParser, with_predictor: bool) ->
     parser.add_argument("--dtype", default=None, help="compute dtype (default: float16 on CPU)")
     parser.add_argument("--max-ram", type=parse_bytes, default=None, help="pin budget, e.g. 512MB")
     parser.add_argument("--max-vram", type=parse_bytes, default=None)
+    parser.add_argument("--max-layers", type=int, default=None, help="cap on permanently resident decoder layers")
+    parser.add_argument("--low-memory", action="store_true", help="keep one layer in flight and quantize the KV cache")
+    parser.add_argument("--kv-bits", type=int, choices=(8, 16), default=None)
     parser.add_argument("--no-prefetch", action="store_true")
     if with_predictor:
         parser.add_argument("--predictor", action="store_true")
@@ -157,6 +206,7 @@ def cmd_prepare(args) -> int:
             quant=args.quant,
             storage_dtype=parse_dtype(args.dtype),
             on_shard=on_shard,
+            console=out,
         )
     manifest = Manifest.load(args.out)
     counts: dict[str, int] = {}
@@ -175,19 +225,43 @@ def cmd_plan(args) -> int:
     directory = Path(args.model)
     if not is_prepared(directory):
         raise FileNotFoundError(f"{directory} is not a prepared model.")
+    from .quant import packed_bytes
+
     manifest = Manifest.load(directory)
     hardware = detect(args.device)
     dtype = parse_dtype(args.dtype) if args.dtype else default_compute_dtype(hardware)
     vram, ram = budgets_for(hardware, args.max_vram, args.max_ram)
-    plan = plan_shards(manifest.shards, vram, ram, dtype.itemsize)
+    layers = 0 if args.low_memory and args.max_layers is None else args.max_layers
+
+    def cost(shard):
+        if manifest.quant and shard.kind in {"embed", "head"}:
+            return packed_bytes(shard.numel, manifest.quant)
+        return shard.numel * dtype.itemsize
+
+    plan = plan_shards(manifest.shards, vram, ram, dtype.itemsize, max_layers=layers, cost_of=cost)
     out = console()
     out.print(plan_table(manifest, plan, dtype.itemsize))
     counts = plan.counts()
+    if hardware.unified:
+        budget_line = (
+            f"budget  unified {format_bytes(vram + ram)}  "
+            f"on device {format_bytes(vram)}  staged {format_bytes(ram)}  "
+            f"compute {dtype_name(dtype)}"
+        )
+        placed = (
+            f"placed  {counts['vram']} on device   {counts['ram']} staged   "
+            f"{counts['disk']} disk"
+        )
+    else:
+        budget_line = (
+            f"budget  vram {format_bytes(vram)}  ram {format_bytes(ram)}  "
+            f"compute {dtype_name(dtype)}"
+        )
+        placed = f"placed  {counts['vram']} vram   {counts['ram']} ram   {counts['disk']} disk"
     out.print(
         f"\n[dim]{hardware.describe()}[/dim]\n"
-        f"budget  vram {format_bytes(vram)}  ram {format_bytes(ram)}  "
-        f"compute {dtype_name(dtype)}\n"
-        f"placed  {counts['vram']} vram   {counts['ram']} ram   {counts['disk']} disk"
+        f"{budget_line}\n"
+        f"{placed}"
     )
     if plan.forced:
         out.print(f"[dim]kept resident over budget: {', '.join(plan.forced)}[/dim]")
@@ -255,6 +329,36 @@ def cmd_predictor(args) -> int:
     return _fit(directory, args.bundle_size, args.epochs, args.budget, args.tokens, args.device)
 
 
+def _spread(row: dict, key: str, fmt: str) -> str:
+    text = fmt.format(row[key])
+    std = row.get(key + "_std")
+    if std:
+        text += " ± " + fmt.format(std)
+    return text
+
+
+def cmd_tune(args) -> int:
+    from .tune import tune
+
+    out = console()
+    best, trials = tune(args.model, args.prompt, args.tokens, args.min_agreement)
+    from rich.table import Table
+
+    table = Table(title="tune", header_style=f"bold {ACCENT}")
+    table.add_column("config")
+    table.add_column("tok/s", justify="right")
+    table.add_column("agreement", justify="right")
+    table.add_column("kept")
+    for trial in trials:
+        table.add_row(trial.name, f"{trial.tokens_per_second:.2f}", f"{trial.agreement:.0%}", "yes" if trial.kept else "no")
+    out.print(table)
+    if best is None:
+        out.print("[red]no config stayed within the agreement floor[/red]")
+        return 1
+    out.print(f"[{ACCENT}]fastest kept[/]  {best.name}  {best.tokens_per_second:.2f} tok/s")
+    return 0
+
+
 def cmd_bench(args) -> int:
     from rich.table import Table
 
@@ -271,6 +375,8 @@ def cmd_bench(args) -> int:
         skip_airllm=args.skip_airllm,
         airllm_python=args.airllm_python,
         stream_ram_bytes=args.max_ram,
+        repeats=args.repeats,
+        long_tokens=args.long_tokens,
         console=out,
     )
     table = Table(title="measured", header_style=f"bold {ACCENT}", border_style="grey37")
@@ -285,10 +391,10 @@ def cmd_bench(args) -> int:
             continue
         table.add_row(
             row["name"],
-            f"{row['tokens_per_second']:.2f}",
-            f"{row['ttft_seconds']:.3f}s",
+            _spread(row, "tokens_per_second", "{:.2f}"),
+            _spread(row, "ttft_seconds", "{:.3f}") + "s",
             format_bytes(int(row["peak_rss_bytes"])),
-            "ok",
+            f"n={row.get('n', 1)}",
         )
     out.print(table)
     out.print(f"[dim]{results.get('hardware', '')}[/dim]")
@@ -355,14 +461,19 @@ def _engine_from_args(args, directory: Path, out):
     ) as progress:
         holder["progress"] = progress
         holder["task"] = progress.add_task("pinning", total=1)
+        kv_bits = args.kv_bits if args.kv_bits is not None else (8 if args.low_memory else 16)
         return FlowLLM(
             directory,
             device=args.device,
             dtype=args.dtype,
             max_ram_bytes=args.max_ram,
             max_vram_bytes=args.max_vram,
+            max_resident_layers=args.max_layers,
+            kv_bits=kv_bits,
+            low_memory=args.low_memory,
             prefetch=not args.no_prefetch,
             predictor=bool(getattr(args, "predictor", False)),
+            auto_predictor=bool(getattr(args, "predictor", False)),
             predict_budget=float(getattr(args, "budget", 0.5)),
             measure_sparsity=bool(getattr(args, "measure", False)),
             on_step=on_step,
@@ -386,7 +497,7 @@ def resolve_model(source: str, quant: str | None, out) -> Path:
 
     out.print(f"[dim]preparing {source} -> {dest}[/dim]")
     dest.parent.mkdir(parents=True, exist_ok=True)
-    prepare(str(origin), dest, quant=quant)
+    prepare(str(origin), dest, quant=quant, console=out)
     return dest
 
 

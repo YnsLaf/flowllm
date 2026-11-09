@@ -33,6 +33,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--tokens", type=int, required=True)
     parser.add_argument("--dtype", default="float16")
     parser.add_argument("--max-ram", default=None)
+    parser.add_argument("--max-layers", type=int, default=None)
+    parser.add_argument("--low-memory", action="store_true")
+    parser.add_argument("--kv-bits", type=int, default=16)
+    parser.add_argument("--predictor", action="store_true")
+    parser.add_argument("--auto-predictor", action="store_true")
+    parser.add_argument("--budget", type=float, default=0.5)
     parser.add_argument("--out", required=True)
     args = parser.parse_args(argv)
     torch.set_num_threads(os.cpu_count() or 1)
@@ -55,15 +61,11 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def run_transformers(args) -> dict:
-    from transformers import AutoModelForCausalLM, AutoTokenizer
+    from .download import load_causal_lm, load_tokenizer
 
     dtype = _dtype(args.dtype)
-    tokenizer = AutoTokenizer.from_pretrained(args.model)
-    model = AutoModelForCausalLM.from_pretrained(
-        args.model,
-        torch_dtype=dtype,
-        attn_implementation="eager",
-    )
+    tokenizer = load_tokenizer(args.model)
+    model = load_causal_lm(args.model, dtype, attn_implementation="eager")
     model.eval()
     ids = _prompt_ids(tokenizer, args.prompt)
     _warmup_hf(model, ids, tokenizer)
@@ -78,7 +80,13 @@ def run_flowllm(args) -> dict:
         args.model,
         dtype=args.dtype,
         max_ram_bytes=max_ram,
+        max_resident_layers=args.max_layers,
+        kv_bits=8 if args.low_memory and args.kv_bits == 16 else args.kv_bits,
+        low_memory=args.low_memory,
         prefetch=True,
+        predictor=args.predictor,
+        auto_predictor=args.auto_predictor,
+        predict_budget=args.budget,
         attn_implementation="eager",
     )
     engine.generate(prompt=args.prompt, max_new_tokens=1, temperature=0.0)
@@ -93,8 +101,17 @@ def run_flowllm(args) -> dict:
         "disk_loads": generated.disk_loads,
         "disk_bytes": generated.disk_bytes,
         "peak_rss_bytes": _peak_rss(),
+        "new_token_ids": generated.new_token_ids,
         "dtype": args.dtype,
+        "quant": engine.manifest.quant,
+        "kv_bits": engine.kv_bits,
         "pinned": engine.plan.counts(),
+        "neuron_fraction": (
+            sum(engine.stats.neuron_fraction) / len(engine.stats.neuron_fraction)
+            if engine.stats.neuron_fraction
+            else None
+        ),
+        "predictor_disabled": bool(getattr(engine, "predictor_disabled", False)),
     }
 
 

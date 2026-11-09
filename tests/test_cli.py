@@ -1,8 +1,34 @@
-from flowllm.cli import main, parse_bytes
+from flowllm.cli import main, parse_bytes, suggest_command
 from flowllm.prepare import prepare
 from flowllm.ui import banner
 
 from .helpers import save_tiny_qwen
+
+
+def test_tokenizer_load_sets_the_regex_fix(tmp_path):
+    from flowllm.download import load_tokenizer
+    from tests.helpers import make_tokenizer
+
+    make_tokenizer(32).save_pretrained(tmp_path)
+    loaded = load_tokenizer(tmp_path)
+    assert loaded is not None
+    assert loaded("hello", return_tensors="pt").input_ids.shape[-1] >= 1
+
+
+def test_slash_command_suggests_chat():
+    assert suggest_command(["chat/qwen"]) == "flowllm chat models/qwen"
+    assert suggest_command(["prepare/org/model"]) == "flowllm prepare org/model"
+    assert suggest_command(["caht"]).startswith("flowllm chat")
+
+
+def test_unknown_command_prints_the_hint(capsys):
+    import pytest
+
+    with pytest.raises(SystemExit) as caught:
+        main(["chat/qwen"])
+    assert caught.value.code == 2
+    err = capsys.readouterr().err
+    assert "did you mean: flowllm chat models/qwen" in err
 
 
 def test_parse_bytes():

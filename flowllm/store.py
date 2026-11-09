@@ -8,6 +8,7 @@ from pathlib import Path
 import torch
 from safetensors import safe_open
 
+from .io_advice import advise_sequential
 from .manifest import Manifest, Shard
 from .quant import SCALE_SUFFIX, logical_tensor, read_quant_metadata
 
@@ -27,10 +28,16 @@ class ShardStore:
             self.loads = 0
             self.bytes_read = 0
 
-    def load(self, name: str, skip_neuron_rows: bool = True) -> dict[str, torch.Tensor]:
+    def load(
+        self,
+        name: str,
+        skip_neuron_rows: bool = True,
+        dtype: torch.dtype | None = None,
+    ) -> dict[str, torch.Tensor]:
         shard = self.manifest.shard(name)
         path = self.directory / shard.file
-        tensors = read_shard(path, skip_neuron_rows=skip_neuron_rows)
+        advise_sequential(path)
+        tensors = read_shard(path, skip_neuron_rows=skip_neuron_rows, dtype=dtype)
         with self._lock:
             self.loads += 1
             self.bytes_read += shard.numel * _element_size(self.manifest.storage_dtype)
@@ -41,7 +48,11 @@ class ShardStore:
         return RowReader(self.directory / shard.file, self)
 
 
-def read_shard(path: Path, skip_neuron_rows: bool = False) -> dict[str, torch.Tensor]:
+def read_shard(
+    path: Path,
+    skip_neuron_rows: bool = False,
+    dtype: torch.dtype | None = None,
+) -> dict[str, torch.Tensor]:
     with safe_open(str(path), framework="pt", device="cpu") as handle:
         meta = read_quant_metadata(handle.metadata())
         out: dict[str, torch.Tensor] = {}
@@ -50,8 +61,20 @@ def read_shard(path: Path, skip_neuron_rows: bool = False) -> dict[str, torch.Te
                 continue
             if skip_neuron_rows and key.endswith(".neuron_rows"):
                 continue
-            out[key] = logical_tensor(handle, key, meta)
+            out[key] = logical_tensor(handle, key, meta, dtype=dtype)
         return out
+
+
+def read_raw(path: Path) -> tuple[dict[str, torch.Tensor], dict]:
+    """Packed tensors plus the quant metadata. No dequantization."""
+    with safe_open(str(path), framework="pt", device="cpu") as handle:
+        meta = read_quant_metadata(handle.metadata())
+        tensors = {
+            key: handle.get_tensor(key)
+            for key in handle.keys()
+            if not key.endswith(".neuron_rows")
+        }
+    return tensors, meta
 
 
 class RowReader:
@@ -68,8 +91,8 @@ class RowReader:
         self.quant = read_quant_metadata(self._handle.metadata())
         self.reads = 0
 
-    def rows(self, key: str, start: int, end: int) -> torch.Tensor:
-        tensor = logical_tensor(self._handle, key, self.quant, rows=slice(start, end))
+    def rows(self, key: str, start: int, end: int, dtype: torch.dtype | None = None) -> torch.Tensor:
+        tensor = logical_tensor(self._handle, key, self.quant, rows=slice(start, end), dtype=dtype)
         self.reads += 1
         if self.store is not None:
             with self.store._lock:
