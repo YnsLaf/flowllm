@@ -89,6 +89,35 @@ def _library():
     return _LIB
 
 
+def check() -> dict:
+    """Compare one Metal int4 GEMV with the CPU reference.
+
+    Returns a small dict. ``skipped`` means this process has no MPS device.
+    """
+    if not available():
+        return {"status": "skipped", "reason": "MPS is not available in this process."}
+    from .quant import quantize_tensor, reference_gemv
+
+    torch.manual_seed(0)
+    weight = torch.randn(64, 128)
+    packed, scale, meta = quantize_tensor(weight, "int4")
+    inputs = torch.randn(2, 128)
+    reference = reference_gemv(inputs, packed, scale, meta)
+    got = gemv(inputs.to("mps"), packed.to("mps"), scale.to("mps"), meta)
+    if got is None:
+        return {"status": "failed", "reason": "The Metal shader did not compile."}
+    err = float((got.cpu() - reference).abs().max())
+    payload = {
+        "status": "ok" if err <= 1e-3 else "failed",
+        "max_abs_error": err,
+        "rows": int(weight.shape[0]),
+        "group": int(meta["group"]),
+    }
+    if err > 1e-3:
+        payload["reason"] = "Metal result does not match the CPU reference."
+    return payload
+
+
 def gemv(inputs: torch.Tensor, packed: torch.Tensor, scale: torch.Tensor, meta: dict) -> torch.Tensor | None:
     """Run one decode step on MPS. ``None`` means the shader is not usable."""
     lib = _library()

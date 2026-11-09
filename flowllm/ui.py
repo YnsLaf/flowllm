@@ -69,7 +69,24 @@ def banner(phase: float = 1.0) -> Group:
     return Group(*lines, Text(""), subtitle, meta)
 
 
-def show_banner(out: Console, animate: bool | None = None) -> None:
+def clear_terminal(out: Console) -> None:
+    """Erase the screen and the scrollback.
+
+    Piped output and a console that is not a terminal are left alone.
+    ``ESC[H`` homes the cursor, ``ESC[2J`` clears the screen, ``ESC[3J``
+    clears the scrollback, and a final home leaves the next print at the top.
+    """
+    stream = getattr(out, "file", None)
+    isatty = getattr(stream, "isatty", None)
+    if stream is None or not callable(isatty) or not isatty():
+        return
+    stream.write("\033[H\033[2J\033[3J\033[H")
+    stream.flush()
+
+
+def show_banner(out: Console, animate: bool | None = None, *, clear: bool = True) -> None:
+    if clear:
+        clear_terminal(out)
     if animate is None:
         animate = bool(out.is_terminal)
     if not animate:
@@ -96,14 +113,15 @@ def command_table() -> Table:
         ("chat", "talk to a prepared model"),
         ("predictor", "fit the optional neuron predictor"),
         ("bench", "time flowllm against transformers and AirLLM"),
+        ("selftest", "Mac prepare, benchmark, and a zipped report"),
     )
     for name, text in rows:
         table.add_row(name, text)
     return table
 
 
-def welcome(out: Console, animate: bool | None = None) -> None:
-    show_banner(out, animate=animate)
+def welcome(out: Console, animate: bool | None = None, *, clear: bool = True) -> None:
+    show_banner(out, animate=animate, clear=clear)
     width = min(76, shutil.get_terminal_size((80, 24)).columns)
     out.print(
         Panel(
