@@ -33,7 +33,23 @@ at Ollama's speed. A point is plotted only when the generated text was correct.
 </picture>
 
 For a model that fits in memory, llama.cpp does the math, so matching Ollama is the goal here.
-flowllm's own advantage is meant to show on models larger than RAM. That has not been measured yet.
+
+### 14B, the first step towards larger than RAM
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../assets/progress/versus_14b_dark.png">
+  <img src="../assets/progress/versus_14b_light.png" alt="Qwen2.5-14B on the M5: Ollama, llama.cpp, and flowllm on llama.cpp" width="920">
+</picture>
+
+The 14B file is 8.99 GB. About 9 GB of the 16 GB was free, so it still fit, and all three ran the same
+Metal kernels at the same speed. This is not yet the case flowllm is built for. That is a model clearly
+larger than free memory, such as a 32B (19.85 GB as Q4_K_M), which has not been measured.
+
+| backend | tok/s | time to first token |
+|---|---|---|
+| flowllm on llama.cpp | 13.8 ± 0.1 | 0.36 s |
+| llama.cpp | 13.9 | 0.34 s |
+| Ollama | 14.3 | 0.40 s |
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../assets/progress/versus_cpu_dark.png">
