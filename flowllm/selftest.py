@@ -50,7 +50,7 @@ class Job:
     pull: str | None = None
 
 
-def build_jobs(quick: bool, airllm: bool, tokens: int, compare: bool = False) -> list[Job]:
+def build_jobs(quick: bool, airllm: bool, tokens: int, compare: bool = False, gguf: bool = False) -> list[Job]:
     jobs = [
         Job("0.5b-fp16", SMALL, None, tokens),
         Job("0.5b-int8", SMALL, "int8", tokens, reference="0.5b-fp16"),
@@ -63,6 +63,10 @@ def build_jobs(quick: bool, airllm: bool, tokens: int, compare: bool = False) ->
         jobs.append(Job("7b-int4", LARGE, "int4", min(tokens, 8), reference="7b-int8"))
         if airllm:
             jobs.append(Job("7b-airllm", LARGE, None, min(tokens, 8), airllm=True))
+    if gguf:
+        # The same Q4_K_M file the llama.cpp row times, through flowllm.
+        which, name = (SMALL, "0.5b-llamacpp") if quick else (LARGE, "7b-llamacpp")
+        jobs.append(Job(name, which, None, min(tokens, 16), external=GGUF_ENGINE))
     if compare:
         tag = "qwen2.5:0.5b" if quick else "qwen2.5:7b"
         which = SMALL if quick else LARGE
@@ -241,7 +245,10 @@ def run_suite(
     if compare is None and jobs is None:
         compare = bool(tools["ollama"] or tools["llama"])
     compare = bool(compare)
-    jobs = jobs if jobs is not None else build_jobs(quick, airllm, tokens, compare)
+    if jobs is None:
+        from .backends.llamacpp import available as llamacpp_available
+
+        jobs = build_jobs(quick, airllm, tokens, compare, gguf=llamacpp_available())
     report_tools = tools
     steps: list[dict] = []
 
@@ -276,6 +283,11 @@ def run_suite(
             if job.model_id == LARGE and (index == 1 or jobs[index - 2].model_id != LARGE):
                 out.print(f"[{WARN}]7B prepare loads the float16 weights. Close other large apps. A 16 GB Mac will swap.[/]")
             log(f"\n[{ACCENT}]{job.name}[/]  {job.model_id}  quant {job.quant or 'fp16'}")
+            if job.external == GGUF_ENGINE:
+                work.idle()
+                steps.append(_guard(f"bench {job.name}", lambda job=job: _bench_gguf(job, repeats, folder, bench_fn), log))
+                _save(folder, report, steps)
+                continue
             if job.external:
                 work.idle()
                 steps.append(_guard(f"compare {job.name}", lambda job=job: _compare(job), log))
@@ -753,6 +765,7 @@ _GGUF = {
     "0.5b": ("bartowski/Qwen2.5-0.5B-Instruct-GGUF", "Qwen2.5-0.5B-Instruct-Q4_K_M.gguf", "about 0.4 GB"),
     "7b": ("bartowski/Qwen2.5-7B-Instruct-GGUF", "Qwen2.5-7B-Instruct-Q4_K_M.gguf", "about 4.7 GB"),
 }
+GGUF_ENGINE = "flowllm-llamacpp"
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 _OLLAMA = {"0.5b": ("qwen2.5:0.5b", "about 0.4 GB"), "7b": ("qwen2.5:7b", "about 4.7 GB")}
 
@@ -780,13 +793,9 @@ def _compare(job: Job) -> dict:
     binary = shutil.which("llama-cli") or shutil.which("llama-completion")
     if not binary:
         return {"status": "skipped", "reason": "llama-cli is not on PATH"}
-    kind = "7b" if "7b" in job.name or job.model_id.endswith("7B-Instruct") else "0.5b"
-    repo, filename, size = _GGUF[kind]
-    model = os.environ.get("FLOWLLM_LLAMA_GGUF")
+    model, reason = gguf_for(job)
     if not model:
-        model = _download_gguf(repo, filename, size)
-    if not model:
-        return {"status": "failed", "reason": f"could not download {repo}/{filename} ({size})"}
+        return {"status": "failed", "reason": reason}
     started = time.perf_counter()
     # llama-cli opens an interactive chat on current builds and never prints
     # the timing lines. llama-completion is the one-shot tool that does.
@@ -821,6 +830,50 @@ def _compare(job: Job) -> dict:
             "ttft_seconds": ttft,
         },
     }
+
+
+def gguf_for(job: Job) -> tuple[str | None, str]:
+    """The Q4_K_M GGUF both llama.cpp rows use, and why there is none.
+
+    FLOWLLM_LLAMA_GGUF wins. Then a pulled Ollama model of the same size,
+    which is a plain GGUF blob, so nothing is downloaded twice. Then the
+    single-file bartowski download.
+    """
+    from .backends.gguf_files import resolve
+
+    kind = "7b" if "7b" in job.name or job.model_id.endswith("7B-Instruct") else "0.5b"
+    override = os.environ.get("FLOWLLM_LLAMA_GGUF")
+    if override:
+        return override, ""
+    pulled = resolve(f"ollama:{_OLLAMA[kind][0]}")
+    if pulled is not None:
+        return str(pulled), ""
+    repo, filename, size = _GGUF[kind]
+    model = _download_gguf(repo, filename, size)
+    if model:
+        return model, ""
+    return None, f"could not download {repo}/{filename} ({size})"
+
+
+def _bench_gguf(job: Job, repeats: int, folder: Path, bench_fn) -> dict:
+    model, reason = gguf_for(job)
+    if not model:
+        return {"status": "failed", "reason": reason}
+    from .benchmark import _repeat
+
+    monitor = PressureMonitor()
+    monitor.start()
+    try:
+        if bench_fn is not None:
+            bench = bench_fn(job, model, repeats, folder)
+        else:
+            payload = {"backend": "llamacpp", "model": model}
+            bench = _repeat(job.name, sys.executable, payload, PROMPT, job.tokens, "auto", repeats, folder, None)
+    finally:
+        pressure = monitor.stop()
+    if bench.get("status") not in (None, "ok"):
+        raise RuntimeError(bench.get("error") or bench.get("status"))
+    return {"status": "ok", "bench": bench, "pressure": pressure, "path": model}
 
 
 def _pull_and_run_ollama(binary: str, tag: str, size: str, tokens: int) -> dict:

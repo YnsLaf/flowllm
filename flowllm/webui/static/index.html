@@ -91,8 +91,13 @@
 </section>
 
 <section id="models">
-  <h2>Ready to run</h2>
+  <h2>Ready to run (flowllm engine)</h2>
   <div class="card"><table id="prepared"></table></div>
+  <h2>GGUF models (llama.cpp engine)</h2>
+  <div class="card">
+    <table id="gguf"></table>
+    <p class="muted small" id="gguf-note"></p>
+  </div>
   <h2>Download a model</h2>
   <div class="card">
     <div class="row">
@@ -170,6 +175,8 @@ const SETTINGS = [
   ["set-engine", "prefetch", "Prefetch next layer", "check", null, "Reads the next layer from disk while this one computes."],
   ["set-engine", "predictor", "Neuron predictor", "check", null, "Experimental. Needs `flowllm predictor` on the model first."],
   ["set-engine", "predict_budget", "Predictor budget", "number", null, "Share of FFN neurons to keep, 0 to 1."],
+  ["set-engine", "gpu_layers", "llama.cpp: layers on the GPU", "text", null, "GGUF only. auto = as many as the memory budget holds. -1 = all."],
+  ["set-engine", "context_length", "llama.cpp: context length (tokens)", "number", null, "GGUF only. Longer conversations need more memory."],
   ["set-chat", "system_prompt", "System prompt", "textarea", null, "Sent before every conversation."],
   ["set-chat", "max_new_tokens", "Max answer length (tokens)", "number", null, ""],
   ["set-chat", "temperature", "Temperature", "number", null, "0 = always the most likely word. Higher = more random."],
@@ -260,8 +267,7 @@ function renderChatState(chat) {
   let text = "";
   if (chat.state === "loading") text = "loading " + (chat.progress || "");
   if (chat.state === "ready") {
-    const p = chat.placement || {};
-    text = `ready · ${chat.device} · ${chat.dtype} · layers ${p.vram ?? 0} in memory, ${p.disk ?? 0} on disk`;
+    text = `ready · ${chat.backend} · ${chat.device} · ${chat.dtype} · layers ${chat.in_memory} in memory, ${chat.on_disk} on disk`;
   }
   if (chat.state === "error") text = chat.error;
   if (chat.state === "empty") text = "no model loaded";
@@ -308,7 +314,7 @@ async function sendMessage() {
     answer.content = answer.content.trim();
     const last = (await api("/api/status")).chat.last || {};
     $("chat-stats").textContent = last.tokens_per_second
-      ? `${last.tokens} tokens · about ${last.tokens_per_second} tok/s · first word after ${last.ttft_seconds} s`
+      ? `${last.tokens} tokens · ${last.exact ? "" : "about "}${last.tokens_per_second} tok/s · first word after ${last.ttft_seconds} s`
       : "";
   } catch (error) {
     state.messages.pop();
@@ -344,9 +350,18 @@ async function loadModels() {
   const select = $("chat-model");
   const previous = select.value;
   select.replaceChildren();
-  if (!data.prepared.length) select.append(el("option", { value: "" }, "no prepared model yet (Models tab)"));
-  for (const m of data.prepared) {
-    select.append(el("option", { value: m.path }, `${m.source || m.name} · ${m.quant || "float16"} · ${gb(m.size_bytes)} · ${m.name}`));
+  if (!data.prepared.length && !data.gguf.length) select.append(el("option", { value: "" }, "no model yet (Models tab)"));
+  if (data.gguf.length) {
+    const group = el("optgroup", { label: "llama.cpp (GGUF)" + (data.llamacpp ? "" : " - not installed") });
+    for (const m of data.gguf) group.append(el("option", { value: m.path }, `${m.name} · ${m.origin} · ${gb(m.size_bytes)}`));
+    select.append(group);
+  }
+  if (data.prepared.length) {
+    const group = el("optgroup", { label: "flowllm engine" });
+    for (const m of data.prepared) {
+      group.append(el("option", { value: m.path }, `${m.source || m.name} · ${m.quant || "float16"} · ${gb(m.size_bytes)} · ${m.name}`));
+    }
+    select.append(group);
   }
   if (previous) select.value = previous;
 
@@ -357,6 +372,16 @@ async function loadModels() {
     el("td", { class: "muted small" }, m.path),
     el("td", {}, el("button", { class: "plain", onclick: () => chatWith(m.path) }, "Chat")),
   ]), "Nothing prepared yet. Download one below.");
+
+  table("gguf", ["Model", "From", "Size", ""], data.gguf.map((m) => [
+    el("td", {}, m.name, el("div", { class: "muted small" }, m.path)),
+    el("td", {}, el("span", { class: "pill" }, m.origin)),
+    el("td", { class: "num" }, gb(m.size_bytes)),
+    el("td", {}, el("button", { class: "plain", onclick: () => chatWith(m.path) }, "Chat")),
+  ]), "No GGUF file found. Ollama models show up here automatically.");
+  $("gguf-note").textContent = data.llamacpp
+    ? "Runs on llama.cpp's Metal kernels. Ollama models are used in place; nothing is copied."
+    : "llama-cpp-python is not installed: CMAKE_ARGS=\"-DGGML_METAL=on\" pip install llama-cpp-python";
 
   table("downloads", ["Repo", "Size", ""], data.downloads.map((m) => [
     el("td", {}, m.name, el("div", { class: "muted small" }, m.model_type)),

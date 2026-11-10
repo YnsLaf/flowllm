@@ -101,6 +101,15 @@ This opens `http://127.0.0.1:8642` in the browser. It lists the prepared models 
 
 It uses only the standard library and listens on 127.0.0.1. One job runs at a time, as its own `flowllm` process, and the chat model is unloaded before a job starts, so the page does not take memory a benchmark or a prepare needs. The tok/s shown under a chat answer re-tokenizes the streamed text and is approximate; the benchmark tab has the measured numbers.
 
+### GGUF files on llama.cpp
+
+```bash
+CMAKE_ARGS="-DGGML_METAL=on" pip install llama-cpp-python
+flowllm chat ollama:qwen2.5:7b
+```
+
+A GGUF file runs on llama.cpp's kernels (Metal on a Mac) instead of the flowllm engine. It can be a `.gguf` path, a GGUF in the Hugging Face cache, or a model you already pulled with Ollama (`ollama:NAME:TAG`), which is used in place without a copy. flowllm chooses mmap, mlock, and how many blocks go on the GPU from the same memory budget as its own planner. The web page lists these files next to the prepared models. The plan and what was measured are in [`docs/llamacpp-backend.md`](docs/llamacpp-backend.md).
+
 ## How it decides what to load
 
 1. **Hardware.** CUDA, then MPS, then CPU. On Apple Silicon the memory is one pool, and the pin budget stays on the device. A second CPU copy of the same bytes is not staged. Compute there defaults to bfloat16 (float32 if the GPU build cannot do bfloat16). float16 on MPS overflows on deeper models and comes back as NaN logits. On CUDA, VRAM and system RAM are separate budgets. If logits are ever non-finite, generation stops with the device and dtype instead of a raw sampling error.
