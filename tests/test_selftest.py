@@ -168,3 +168,13 @@ def test_the_7b_override_does_not_leak_into_the_14b_rows(monkeypatch, tmp_path):
     assert model.endswith("Qwen2.5-14B-Instruct-Q4_K_M.gguf")
     seven = selftest.Job("7b-llamacpp", selftest.LARGE, None, 16, external=selftest.GGUF_ENGINE)
     assert selftest.gguf_for(seven)[0] == "/somewhere/7b.gguf"
+
+
+def test_big_32b_uses_its_own_file_and_fewer_tokens():
+    from flowllm.selftest import GIANT, _kind, build_big_jobs
+
+    jobs = build_big_jobs(tokens=16, compare=True, gguf=True, size="32b")
+    assert [job.name for job in jobs] == ["32b-llamacpp", "llama.cpp-32b", "ollama-32b"]
+    assert {job.model_id for job in jobs} == {GIANT}
+    assert all(job.tokens == 8 for job in jobs)
+    assert all(_kind(job) == "32b" for job in jobs)

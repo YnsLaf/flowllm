@@ -44,15 +44,27 @@ def test_unified_memory_puts_every_block_on_the_gpu():
     assert plan["resident"] == "gpu-paged"
 
 
-def test_unified_memory_caps_blocks_at_the_metal_limit():
-    file_bytes = 20 * 10**9  # a 32B Q4_K_M is on the order of 20 GB
-    limit = 12 * 1024**3
+def test_unified_memory_streams_a_file_above_the_metal_limit():
+    # A 32B Q4_K_M on 16 GB: all-GPU ran macOS out of memory, a CPU run with
+    # the streamer was the fastest correct one measured.
+    file_bytes = 19_851_336_576
     plan = plan_residency(
-        file_bytes=file_bytes, n_layers=64, pin_budget=6 * 1024**3, gpu=True, unified=True, gpu_limit=limit,
+        file_bytes=file_bytes, n_layers=64, pin_budget=6 * 1024**3, gpu=True, unified=True,
+        gpu_limit=12 * 1024**3,
     )
-    assert 0 < plan["n_gpu_layers"] < 64
-    assert plan["n_gpu_layers"] * (file_bytes // 64) <= limit
-    assert plan["resident"] == "partial"
+    assert plan["n_gpu_layers"] == 0
+    assert plan["use_mlock"] is False
+    assert plan["resident"] == "stream"
+    assert plan["stream"] is True
+
+
+def test_a_14b_file_below_the_metal_limit_stays_on_the_gpu():
+    plan = plan_residency(
+        file_bytes=8_988_110_976, n_layers=48, pin_budget=8 * 1024**3, gpu=True, unified=True,
+        gpu_limit=12 * 1024**3,
+    )
+    assert plan["n_gpu_layers"] == -1
+    assert "stream" not in plan
 
 
 def test_cpu_keeps_n_gpu_layers_at_zero():

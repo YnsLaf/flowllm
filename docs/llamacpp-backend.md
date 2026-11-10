@@ -47,6 +47,22 @@ Measured on the M5 (16 GB, about 9.3 GB available before the run), `flowllm self
 
 `--big` does not run `flowllm prepare` on Qwen2.5-14B. That prepare downloads the float16 checkpoint, which is about 28 GB, and holds it in RAM. The 14B target in the selftest is the 8.99 GB GGUF through this backend.
 
+## Larger than RAM: streaming the GGUF
+
+A file above Metal's working-set limit (estimated as three quarters of RAM) is planned as `stream`. Every block runs on the CPU, the CPU backend's repacked weight copy is switched off, and a background thread reads the block region of the file front to back in 32 MB requests, in a loop, while llama.cpp computes.
+
+Why each part is there, from runs on the M5 (16 GB) with `Qwen2.5-32B-Instruct-Q4_K_M.gguf` (19,851,336,576 bytes):
+
+- **All blocks on Metal** (llama.cpp's default) ran macOS out of application memory. Metal keeps the buffers it uses resident, and 19.85 GB does not fit. `llama-bench` finished at 0.040 tok/s and Ollama at 0.047 tok/s (report `mac-20261110-211533`, 8 tokens). flowllm's earlier partial-GPU plan failed with `llama_decode returned -3`.
+- **CPU with the repacked copy:** swap grew by 3 GB in 20 seconds and the run was stopped by a memory guard. The repacked weights are anonymous memory, which macOS can only swap.
+- **CPU without the repacked copy, no streamer:** 0.059 tok/s, 4 tokens, one run. Pressure stayed normal. The pages are file-backed, and llama.cpp faults them in 16 KB at a time: about 0.8 GB/s, against 6.98 GB/s measured for 64 MB sequential reads of the same file.
+- **Same, with the streamer:** 0.239 tok/s, 4 tokens, one run. Correct text, normal pressure.
+- Variants that did not help: 3 or 5 GB of the file locked with `mlock` (0.237, 0.220), 4/8/10 threads instead of the default 5 (0.226, 0.220, 0.207), one streaming pass per decode step instead of a free-running loop (0.229, 0.223).
+
+`flowllm selftest --big 32b --no-compare`, report `mac-20261110-215949`, 3 repeats of 8 tokens: **0.181 ± 0.025 tok/s**, TTFT 9.4 s, text "A transformer layer processes input data by attending", the same words llama.cpp and Ollama produced. The memory pressure level stayed at normal (level 1) in all 121 samples taken during the run. That is 4.5 times `llama-bench` and 3.9 times Ollama on the same file. The compare rows were not re-run with the streamer row, because their all-GPU mode is the one that exhausted memory.
+
+What is not known yet: where the remaining 5.5 s per token go. Neither the SSD (pinning did not help) nor the thread count is the limit. Page-table work for the remapped pages is a candidate and has not been measured.
+
 ## Where the GGUF comes from
 
 `flowllm chat` and the web page accept a `.gguf` path, a GGUF in the Hugging Face cache, or `ollama:NAME:TAG`. Ollama keeps each model as a content-addressed blob whose manifest names it; that blob is a plain GGUF, so flowllm maps it in place and nothing is downloaded or copied. The self-test uses the same order for both llama.cpp rows: `FLOWLLM_LLAMA_GGUF`, then a pulled Ollama model of the right size, then the bartowski single-file download.

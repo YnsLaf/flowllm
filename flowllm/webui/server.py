@@ -93,13 +93,15 @@ class App:
         s = self.settings
         if kind == "mps-check":
             return self._start("bench", "mps-check", ["mps-check"])
-        if kind not in ("quick", "full", "big"):
+        if kind not in ("quick", "full", "big", "big32"):
             raise ValueError("unknown benchmark")
         args = ["selftest", "--no-banner", "--repeats", str(s.bench_repeats), "--tokens", str(s.bench_tokens), "--dest", s.results_dir]
         if kind == "quick":
             args.append("--quick")
         if kind == "big":
             args.append("--big")
+        if kind == "big32":
+            args += ["--big", "32b"]
         if s.compare == "on":
             args.append("--compare")
         elif s.compare == "off":
@@ -111,6 +113,7 @@ class App:
             "quick": "self-test (0.5B only)",
             "full": "self-test (0.5B + 7B + Ollama + llama.cpp)",
             "big": "larger-than-RAM test (14B on flowllm, llama.cpp, Ollama)",
+            "big32": "larger-than-RAM test (32B on flowllm, llama.cpp, Ollama)",
         }[kind]
         return self._start("bench", title, args, env)
 

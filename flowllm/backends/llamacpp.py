@@ -12,6 +12,7 @@ larger than RAM is paged by the OS, not streamed the way a safetensors shard is.
 
 from __future__ import annotations
 
+import contextlib
 import struct
 import time
 from pathlib import Path
@@ -80,8 +81,11 @@ def plan_residency(
     On a discrete GPU a partial count is how many blocks fit in the budget.
     On unified memory (Apple Silicon) the CPU and the GPU read the same
     pages, so a block on the CPU saves no memory and only runs slower. Every
-    block goes to the GPU, unless the file is larger than ``gpu_limit``
-    (Metal's working-set limit), which caps the count instead.
+    block goes to the GPU while the file is within ``gpu_limit`` (Metal's
+    working-set limit). Above it the plan is ``stream``: Metal holds the
+    buffers it uses resident, and a 20 GB model on 16 GB ran macOS out of
+    memory that way. The CPU runs every block from file-backed pages
+    instead, and a streamer reads the file ahead of it.
     """
     file_bytes = max(0, int(file_bytes))
     pin_budget = max(0, int(pin_budget))
@@ -108,13 +112,13 @@ def plan_residency(
     if unified:
         plan["use_mlock"] = False
         limit = int(gpu_limit) if gpu_limit else 0
-        if not limit or file_bytes <= limit or layers <= 0:
+        if not limit or file_bytes <= limit:
             plan["n_gpu_layers"] = -1
             plan["resident"] = "gpu-paged"
             return plan
-        per_layer = max(file_bytes // layers, 1)
-        plan["n_gpu_layers"] = int(min(layers, limit // per_layer))
-        plan["resident"] = "partial"
+        plan["n_gpu_layers"] = 0
+        plan["resident"] = "stream"
+        plan["stream"] = True
         return plan
     if layers <= 0 or pin_budget <= 0:
         plan["n_gpu_layers"] = 0
@@ -322,14 +326,32 @@ class LlamaCppSession:
         self._perf = perf_reader or read_perf
         factory = loader or _default_loader
         n_gpu = self.plan["n_gpu_layers"]
-        self.llm = factory(
-            model_path=str(path),
-            n_gpu_layers=-1 if n_gpu < 0 else int(n_gpu),
-            use_mmap=True,
-            use_mlock=bool(self.plan["use_mlock"]),
-            n_ctx=int(n_ctx),
-            verbose=False,
-        )
+        self.streamer = None
+        streaming = bool(self.plan.get("stream")) and n_gpu_layers is None
+        self.plan["stream"] = streaming
+        if streaming:
+            from .gguf_stream import GgufStreamer, no_weight_repack
+
+            # Started before the load, so the first prompt already finds
+            # the early blocks in the page cache.
+            self.streamer = GgufStreamer(path).start()
+            repack = no_weight_repack() if loader is None else contextlib.nullcontext()
+        else:
+            repack = contextlib.nullcontext()
+        try:
+            with repack:
+                self.llm = factory(
+                    model_path=str(path),
+                    n_gpu_layers=-1 if n_gpu < 0 else int(n_gpu),
+                    use_mmap=True,
+                    use_mlock=bool(self.plan["use_mlock"]),
+                    n_ctx=int(n_ctx),
+                    verbose=False,
+                )
+        except BaseException:
+            if self.streamer is not None:
+                self.streamer.stop()
+            raise
 
     def chat(
         self,
@@ -399,6 +421,9 @@ class LlamaCppSession:
         }
 
     def close(self) -> None:
+        if self.streamer is not None:
+            self.streamer.stop()
+            self.streamer = None
         closer = getattr(self.llm, "close", None)
         if closer is not None:
             closer()
