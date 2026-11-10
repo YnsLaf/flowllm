@@ -8,6 +8,11 @@ self-test reports by `python scripts/progress_charts.py collect`.
 
 Machine: MacBook Air, Apple M5, 16 GB, macOS 27.0.1, torch 2.15.0. Settings: flowllm selftest: greedy, 16 new tokens (8 for the flowllm-engine 7B rows), 3 repeats.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../assets/progress/hero_dark.png">
+  <img src="../assets/progress/hero_light.png" alt="Largest model flowllm runs on a 16 GB MacBook Air over time" width="920">
+</picture>
+
 ## Qwen2.5-7B, run by run
 
 <picture>

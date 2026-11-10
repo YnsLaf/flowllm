@@ -53,5 +53,38 @@
       "note": "llama.cpp and Ollama from the first --big 32b run; flowllm streaming from the second",
       "size": "32b"
     }
-  ]
+  ],
+  "milestones": {
+    "about": "The largest model a self-test ran with correct text, and its size on disk. Bytes were measured from the files on the Mac (du for prepared folders, the GGUF file size).",
+    "points": [
+      {
+        "report": "mac-20261109-203633",
+        "step": "bench 0.5b-fp16",
+        "model": "0.5B",
+        "bytes": 1004052480,
+        "file": "Qwen2.5-0.5B-Instruct, float16, prepared"
+      },
+      {
+        "report": "mac-20261109-211353",
+        "step": "bench 7b-int8",
+        "model": "7B",
+        "bytes": 7635390464,
+        "file": "Qwen2.5-7B-Instruct, int8, prepared"
+      },
+      {
+        "report": "mac-20261110-210309",
+        "step": "bench 14b-llamacpp",
+        "model": "14B",
+        "bytes": 8988110976,
+        "file": "Qwen2.5-14B-Instruct-Q4_K_M.gguf"
+      },
+      {
+        "report": "mac-20261110-215949",
+        "step": "bench 32b-llamacpp",
+        "model": "32B",
+        "bytes": 19851336576,
+        "file": "Qwen2.5-32B-Instruct-Q4_K_M.gguf"
+      }
+    ]
+  }
 }

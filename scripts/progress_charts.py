@@ -59,8 +59,18 @@ def collect(results: Path) -> None:
     payload = {key: spec[key] for key in ("machine", "settings")}
     payload["runs"] = [_read_run(results, entry, marker) for entry in spec["runs"]]
     payload["comparisons"] = [_read_merged(results, entry, marker) for entry in spec.get("comparisons") or []]
+    payload["milestones"] = [_milestone(results, point, marker) for point in (spec.get("milestones") or {}).get("points", [])]
     MEASURED.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
     print(f"wrote {MEASURED.relative_to(ROOT)} ({len(payload['runs'])} runs)")
+
+
+def _milestone(results: Path, point: dict, marker: str) -> dict:
+    """A milestone only counts if that report's step finished with correct text."""
+    run = _read_run(results, point, marker)
+    row = run["rows"].get(point["step"]) or {}
+    if not row.get("correct_text"):
+        raise SystemExit(f"{point['report']} {point['step']} did not produce correct text")
+    return {**point, "started": run["started"], "tokens_per_second": row.get("tokens_per_second")}
 
 
 def _read_merged(results: Path, entry: dict, marker: str) -> dict:
@@ -107,6 +117,8 @@ def draw() -> None:
         _progress_05b(data, theme, OUT / f"progress_05b_{mode}.png")
         _versus_7b(data, theme, OUT / f"versus_7b_{mode}.png")
         _versus_cpu(cpu, theme, OUT / f"versus_cpu_{mode}.png")
+        if data.get("milestones"):
+            _hero(data["milestones"], theme, mode, OUT / f"hero_{mode}.png")
         for comparison in data.get("comparisons") or []:
             _versus_big(comparison, theme, OUT / f"versus_{comparison['size']}_{mode}.png")
     PAGE.write_text(_page(data, cpu), encoding="utf-8")
@@ -207,6 +219,50 @@ def _end_labels(ax, theme, ends, log: bool, span: float = 0.0) -> None:
         y = 10 ** position if log else position
         ax.annotate(text, (x, value), xytext=(x + 0.12, y), textcoords="data", va="center",
                     fontsize=8.5, color=theme["text"], annotation_clip=False)
+
+
+# The README chart borrows the look of a star-history chart: one red line
+# with dots over a filled area, a centered title, dates on the x axis.
+HERO_LINE = {"light": "#e34948", "dark": "#e66767"}
+RAM_BYTES = 16 * 1024**3
+
+
+def _hero(points, theme, mode: str, path: Path) -> None:
+    import matplotlib.dates as mdates
+    import matplotlib.pyplot as plt
+
+    fig, ax = plt.subplots(figsize=(10, 5.2), dpi=160)
+    _style(fig, ax, theme)
+    ax.grid(axis="both", color=theme["grid"], linewidth=0.8)
+    for side in ("left", "top", "right"):
+        ax.spines[side].set_visible(True)
+        ax.spines[side].set_color(theme["grid"])
+    line = HERO_LINE[mode]
+    xs = [datetime.fromisoformat(p["started"]).astimezone() for p in points]
+    ys = [p["bytes"] / 1e9 for p in points]
+    ax.fill_between(xs, ys, color=line, alpha=0.12, linewidth=0, zorder=1)
+    ax.plot(xs, ys, color=line, linewidth=2.4, marker="o", markersize=6, zorder=3)
+    ram = RAM_BYTES / 1e9
+    ax.axhline(ram, color=theme["muted"], linewidth=1.2, linestyle="--", zorder=2)
+    ax.text(xs[0], ram + 0.4, "RAM of the MacBook Air: 16 GiB = 17.2 GB", color=theme["muted"], fontsize=9, va="bottom")
+    middle = xs[0] + (xs[-1] - xs[0]) / 2
+    for x, y, p in zip(xs, ys, points):
+        speed = p.get("tokens_per_second")
+        note = f"{p['model']}  {y:.1f} GB" + (f"\n{speed:.2f} tok/s" if speed is not None and speed < 1 else "")
+        # Early points are labelled to the right, late ones to the left, so
+        # no label leaves the plot or sits on the axis.
+        left = x > middle
+        ax.annotate(note, (x, y), xytext=(-10 if left else 10, 6), textcoords="offset points",
+                    ha="right" if left else "left", va="bottom", fontsize=9, color=theme["text"], fontweight="bold")
+    ax.set_ylim(0, 23)
+    ax.set_ylabel("model size on disk (GB)", color=theme["muted"], fontsize=10)
+    ax.set_xlabel("Date", color=theme["muted"], fontsize=10)
+    ax.xaxis.set_major_formatter(mdates.DateFormatter("%b %d, %H:%M"))
+    ax.set_xlim(xs[0] - (xs[-1] - xs[0]) * 0.04, xs[-1] + (xs[-1] - xs[0]) * 0.04)
+    plt.setp(ax.get_xticklabels(), rotation=30, ha="right")
+    ax.set_title("Largest model flowllm runs on a 16 GB MacBook Air", color=theme["text"], fontsize=14, pad=12)
+    fig.tight_layout()
+    fig.savefig(path, facecolor=theme["surface"])
 
 
 def _progress_05b(data, theme, path: Path) -> None:
@@ -428,6 +484,7 @@ def _page(data, cpu) -> str:
         "",
         f"Machine: {data['machine']}. Settings: {data['settings']}.",
         "",
+        *([_picture("hero", "Largest model flowllm runs on a 16 GB MacBook Air over time"), ""] if data.get("milestones") else []),
         "## Qwen2.5-7B, run by run",
         "",
         _picture("progress_7b", "Qwen2.5-7B tokens per second for each flowllm version, with Ollama for reference"),
