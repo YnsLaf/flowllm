@@ -61,5 +61,6 @@ include = ["flowllm*"]
 testpaths = ["tests"]
 markers = [
     "integration: downloads a real Hugging Face model",
+    "mps: runs on the Apple GPU and is skipped everywhere else",
 ]
 addopts = "-q"

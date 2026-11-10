@@ -187,6 +187,13 @@ class FlowLLM:
             max_layers=max_resident_layers,
             cost_of=self._shard_cost,
         )
+        if self.hardware.unified:
+            # One physical pool. A "ram" shard would be a second CPU copy that
+            # is copied to the GPU on every token, and the packed embedding is
+            # never staged there at all, so it is placed on the device.
+            for name, where in self.plan.where.items():
+                if where == "ram":
+                    self.plan.where[name] = "vram"
         self.pin_budget_bytes = int(self.plan.vram_budget)
         self.weight_bytes = sum(
             self._shard_cost(shard) for shard in self.manifest.shards if shard.kind != "expert"
@@ -285,17 +292,24 @@ class FlowLLM:
         self.packed_embed = packed
 
     def _pin(self, on_step) -> None:
+        # The packed embedding already holds the embed shard, and the head
+        # too when the two are tied. An untied head (Qwen2.5-7B) is its own
+        # matrix and must still be loaded, or lm_head keeps meta weights.
+        owned = set()
+        if self.packed_embed is not None:
+            owned.add("embed")
+            if self.manifest.tie_word_embeddings:
+                owned.add("head")
         resident = [
             shard
             for shard in self.manifest.shards
-            if self.plan.placement(shard.name) != "disk"
-            and not (self.packed_embed is not None and shard.kind in {"embed", "head"})
+            if self.plan.placement(shard.name) != "disk" and shard.kind not in owned
         ]
         total = len(resident)
         for index, shard in enumerate(resident):
             if on_step is not None:
                 on_step(index, total, shard.name)
-            if self.packed_compute and shard.kind in {"layer", "expert"}:
+            if self.packed_compute and shard.kind in {"layer", "expert", "head"}:
                 self._pin_packed(shard)
                 continue
             tensors = self.store.load(shard.name, skip_neuron_rows=True, dtype=self.dtype)
