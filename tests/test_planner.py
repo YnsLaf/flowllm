@@ -52,12 +52,23 @@ def _mps(free_gb: float) -> Hardware:
 
 
 def test_unified_memory_keeps_the_pool_on_device():
-    from flowllm.planner import UNIFIED_HEADROOM
+    from flowllm.planner import unified_pin_budget
 
     hardware = _mps(10)
     vram, ram = budgets_for(hardware, None, None)
     assert ram == 0
-    assert vram == 10 * 1024**3 - UNIFIED_HEADROOM
+    assert vram == unified_pin_budget(hardware.ram_total, hardware.ram_free, 0)
+
+
+def test_unified_budget_fits_int4_when_seven_gb_is_free():
+    from flowllm.planner import unified_pin_budget
+
+    total = 16 * 1024**3
+    free = 7 * 1024**3
+    budget = unified_pin_budget(total, free, 0)
+    assert budget >= int(4.6 * 1024**3)
+    # The int8 file is about 7.1 GB. 8.9 GB free still covers it.
+    assert unified_pin_budget(total, int(8.9 * 1024**3), 0) >= int(7.1 * 1024**3)
 
 
 def test_mps_default_dtype_avoids_float16(monkeypatch):

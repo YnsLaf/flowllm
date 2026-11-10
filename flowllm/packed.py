@@ -8,6 +8,7 @@ output projection only touch the rows they need.
 from __future__ import annotations
 
 import torch
+import torch.nn.functional as F
 from torch import nn
 
 from .qlinear import int_linear
@@ -43,8 +44,12 @@ class PackedEmbedding(nn.Module):
         return values.view(*input_ids.shape, self.hidden)
 
     def project(self, hidden: torch.Tensor) -> torch.Tensor:
-        """Tied ``lm_head``. Decode uses a packed GEMV; prefill dequantizes once."""
-        return int_linear(hidden, self.packed, self.scale, self.meta)
+        """Tied ``lm_head``. The mode was chosen at load against MPS matmul."""
+        mode = getattr(self, "gemv_mode", "shader")
+        expanded = getattr(self, "expanded", None)
+        if mode == "expand" and expanded is not None:
+            return F.linear(hidden.to(dtype=expanded.dtype), expanded)
+        return int_linear(hidden, self.packed, self.scale, self.meta, mode=mode)
 
 
 class PackedLMHead(nn.Module):
