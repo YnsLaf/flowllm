@@ -37,6 +37,8 @@ LARGE = "Qwen/Qwen2.5-7B-Instruct"
 # Larger than the pin budget on a 16 GB Mac. Only the GGUF is used: a
 # float16 prepare of 14B would download about 28 GB and hold it in RAM.
 HUGE = "Qwen/Qwen2.5-14B-Instruct"
+GIANT = "Qwen/Qwen2.5-32B-Instruct"
+BIG_MODELS = {"14b": HUGE, "32b": GIANT}
 # Download plus prepared copies. These are sizes, not measured runtimes.
 QUICK_DISK = 4 * 1024**3
 FULL_DISK = 30 * 1024**3
@@ -54,14 +56,20 @@ class Job:
     pull: str | None = None
 
 
-def build_big_jobs(tokens: int, compare: bool, gguf: bool) -> list[Job]:
-    """The larger-than-RAM rows: one 14B GGUF through flowllm, llama.cpp, and Ollama."""
+def build_big_jobs(tokens: int, compare: bool, gguf: bool, size: str = "14b") -> list[Job]:
+    """The larger-than-RAM rows: one GGUF through flowllm, llama.cpp, and Ollama.
+
+    32B pages from the SSD on a 16 GB machine, so its runs are capped at
+    8 tokens to keep one repeat to minutes rather than an hour.
+    """
+    model = BIG_MODELS[size]
+    count = min(tokens, 8 if size == "32b" else 16)
     jobs = []
     if gguf:
-        jobs.append(Job("14b-llamacpp", HUGE, None, min(tokens, 16), external=GGUF_ENGINE))
+        jobs.append(Job(f"{size}-llamacpp", model, None, count, external=GGUF_ENGINE))
     if compare:
-        jobs.append(Job("llama.cpp-14b", HUGE, None, min(tokens, 16), external="llama"))
-        jobs.append(Job("ollama-14b", HUGE, None, min(tokens, 16), external="ollama"))
+        jobs.append(Job(f"llama.cpp-{size}", model, None, count, external="llama"))
+        jobs.append(Job(f"ollama-{size}", model, None, count, external="ollama"))
     return jobs
 
 
@@ -220,7 +228,7 @@ def disk_report(path: Path, quick: bool) -> dict:
 def run_suite(
     *,
     quick: bool = False,
-    big: bool = False,
+    big: bool | str = False,
     airllm: bool = False,
     compare: bool | None = None,
     repeats: int = 3,
@@ -265,7 +273,7 @@ def run_suite(
         from .backends.llamacpp import available as llamacpp_available
 
         if big:
-            jobs = build_big_jobs(tokens, compare, gguf=llamacpp_available())
+            jobs = build_big_jobs(tokens, compare, gguf=llamacpp_available(), size=_big_size(big))
         else:
             jobs = build_jobs(quick, airllm, tokens, compare, gguf=llamacpp_available())
     report_tools = tools
@@ -279,7 +287,7 @@ def run_suite(
     report = {
         "started": started.isoformat(),
         "quick": quick,
-        "big": big,
+        "big": _big_size(big) if big else None,
         "airllm": airllm,
         "repeats": repeats,
         "tokens": tokens,
@@ -290,9 +298,11 @@ def run_suite(
         report["compare"] = compare
         report["tools"] = tools
         if big:
-            out.print(f"[{ACCENT}]plan[/]  larger than RAM: Qwen2.5-14B Q4_K_M on flowllm (llama.cpp), llama.cpp, Ollama")
+            size = _big_size(big)
+            _repo, _file, weight = _GGUF[size]
+            out.print(f"[{ACCENT}]plan[/]  larger than RAM: Qwen2.5-{size.upper()} Q4_K_M on flowllm (llama.cpp), llama.cpp, Ollama")
             out.print(f"[dim]{', '.join(job.name for job in jobs)}. {repeats} repeats, greedy. "
-                      "The 8.99 GB GGUF is downloaded once if it is missing. Close large apps first.[/dim]")
+                      f"The {weight} GGUF is downloaded once if it is missing. Close large apps first.[/dim]")
         else:
             _print_plan(out, jobs, quick, repeats, tools, compare)
         report["environment"] = (env_fn or collect_environment)()
@@ -788,6 +798,7 @@ def _default_quality(reference: Path, candidate: Path, prompt: str, low_memory: 
 # bartowski publishes one file, which is what we download.
 _GGUF = {
     "14b": ("bartowski/Qwen2.5-14B-Instruct-GGUF", "Qwen2.5-14B-Instruct-Q4_K_M.gguf", "8.99 GB"),
+    "32b": ("bartowski/Qwen2.5-32B-Instruct-GGUF", "Qwen2.5-32B-Instruct-Q4_K_M.gguf", "19.85 GB"),
     "0.5b": ("bartowski/Qwen2.5-0.5B-Instruct-GGUF", "Qwen2.5-0.5B-Instruct-Q4_K_M.gguf", "about 0.4 GB"),
     "7b": ("bartowski/Qwen2.5-7B-Instruct-GGUF", "Qwen2.5-7B-Instruct-Q4_K_M.gguf", "about 4.7 GB"),
 }
@@ -797,6 +808,7 @@ _OLLAMA = {
     "0.5b": ("qwen2.5:0.5b", "about 0.4 GB"),
     "7b": ("qwen2.5:7b", "about 4.7 GB"),
     "14b": ("qwen2.5:14b", "about 9 GB"),
+    "32b": ("qwen2.5:32b", "about 20 GB"),
 }
 
 
@@ -819,7 +831,7 @@ def _compare(job: Job) -> dict:
         listed = _capture([binary, "list"], timeout=30) or ""
         if tag in listed:
             return _run_ollama(binary, tag, job.tokens)
-        if _kind(job) == "14b":
+        if _kind(job) in BIG_MODELS:
             return _ollama_from_gguf(binary, job)
         return _pull_and_run_ollama(binary, tag, size, job.tokens)
     binary = shutil.which("llama-cli") or shutil.which("llama-completion")
@@ -865,11 +877,15 @@ def _compare(job: Job) -> dict:
 
 
 def _kind(job: Job) -> str:
-    return {HUGE: "14b", LARGE: "7b"}.get(job.model_id, "0.5b")
+    return {GIANT: "32b", HUGE: "14b", LARGE: "7b"}.get(job.model_id, "0.5b")
+
+
+def _big_size(big: bool | str) -> str:
+    return big if isinstance(big, str) and big in BIG_MODELS else "14b"
 
 
 def _ollama_from_gguf(binary: str, job: Job) -> dict:
-    """Time Ollama on the same 14B file, without a second 9 GB download.
+    """Time Ollama on the same big file, without a second download.
 
     ``ollama create`` copies the GGUF into Ollama's store under a temporary
     tag. The tag is removed afterwards, so the copy does not stay on disk.
@@ -877,7 +893,7 @@ def _ollama_from_gguf(binary: str, job: Job) -> dict:
     model, reason = gguf_for(job)
     if not model:
         return {"status": "failed", "reason": reason}
-    tag = "flowllm-selftest-14b"
+    tag = f"flowllm-selftest-{_kind(job)}"
     with tempfile.TemporaryDirectory() as scratch:
         modelfile = Path(scratch) / "Modelfile"
         modelfile.write_text(f"FROM {model}\n", encoding="utf-8")
@@ -904,7 +920,7 @@ def gguf_for(job: Job) -> tuple[str | None, str]:
 
     kind = _kind(job)
     override = os.environ.get("FLOWLLM_LLAMA_GGUF")
-    if override and kind != "14b":
+    if override and kind not in BIG_MODELS:
         return override, ""
     pulled = resolve(f"ollama:{_OLLAMA[kind][0]}")
     if pulled is not None:
