@@ -89,6 +89,17 @@ flowllm chat models/qwen
 | `chat` | Talk to a prepared model. |
 | `predictor` | Fit the optional FFN neuron predictor. |
 | `bench` | Time FlowLLM against transformers and AirLLM. |
+| `ui` | Open a local web page for chat, models, benchmarks, and settings. |
+
+### Web page
+
+```bash
+flowllm ui
+```
+
+This opens `http://127.0.0.1:8642` in the browser. It lists the prepared models and the raw Hugging Face downloads, downloads and prepares new ones, chats with a loaded model, runs `mps-check` and `selftest` and shows their reports, and edits every engine, generation, and benchmark setting. Settings are stored in `~/.cache/flowllm/ui-settings.json`.
+
+It uses only the standard library and listens on 127.0.0.1. One job runs at a time, as its own `flowllm` process, and the chat model is unloaded before a job starts, so the page does not take memory a benchmark or a prepare needs. The tok/s shown under a chat answer re-tokenizes the streamed text and is approximate; the benchmark tab has the measured numbers.
 
 ## How it decides what to load
 

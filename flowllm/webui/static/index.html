@@ -1,0 +1,526 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>flowllm</title>
+<style>
+  :root {
+    --bg: #f6f6f4; --panel: #ffffff; --text: #1d1d1b; --muted: #6b6b66; --line: #e2e2dc;
+    --accent: #0f7b6c; --accent-text: #ffffff; --bad: #b42318; --warn: #9a6700; --code: #f0f0ec;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #151514; --panel: #1e1e1c; --text: #ececea; --muted: #9a9a94; --line: #2e2e2b;
+      --accent: #3fb8a5; --accent-text: #0b0b0a; --bad: #f97066; --warn: #e3b341; --code: #262624;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+  header { display: flex; align-items: center; gap: 20px; padding: 12px 20px; border-bottom: 1px solid var(--line); background: var(--panel); position: sticky; top: 0; z-index: 2; flex-wrap: wrap; }
+  .brand { font-weight: 700; letter-spacing: .02em; }
+  nav { display: flex; gap: 4px; }
+  nav button { background: none; border: 0; color: var(--muted); padding: 6px 12px; border-radius: 6px; font: inherit; cursor: pointer; }
+  nav button.on { color: var(--text); background: var(--code); }
+  #status { margin-left: auto; color: var(--muted); font-size: 13px; }
+  main { max-width: 980px; margin: 0 auto; padding: 20px 16px 60px; }
+  section { display: none; }
+  section.on { display: block; }
+  h2 { font-size: 15px; margin: 24px 0 8px; }
+  h2:first-child { margin-top: 0; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px; margin-bottom: 16px; }
+  .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .muted { color: var(--muted); }
+  .small { font-size: 13px; }
+  .bad { color: var(--bad); }
+  .warn { color: var(--warn); }
+  button.primary, button.plain { font: inherit; border-radius: 7px; padding: 7px 14px; cursor: pointer; border: 1px solid var(--accent); }
+  button.primary { background: var(--accent); color: var(--accent-text); }
+  button.plain { background: transparent; color: var(--text); border-color: var(--line); }
+  button:disabled { opacity: .45; cursor: default; }
+  input, select, textarea { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 7px; padding: 6px 9px; }
+  textarea { width: 100%; resize: vertical; }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-weight: 500; }
+  td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  pre.log { background: var(--code); border-radius: 8px; padding: 10px; height: 280px; overflow: auto; font: 12px/1.45 ui-monospace, Menlo, monospace; white-space: pre-wrap; margin: 10px 0 0; }
+  #messages { min-height: 260px; max-height: 60vh; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; margin-bottom: 12px; }
+  .msg { padding: 10px 12px; border-radius: 10px; white-space: pre-wrap; max-width: 85%; }
+  .msg.user { align-self: flex-end; background: var(--accent); color: var(--accent-text); }
+  .msg.assistant { align-self: flex-start; background: var(--code); }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 14px 20px; }
+  .field label { display: block; font-size: 13px; font-weight: 600; margin-bottom: 3px; }
+  .field .hint { font-size: 12px; color: var(--muted); margin-top: 3px; }
+  .field input:not([type=checkbox]), .field select { width: 100%; }
+  .pill { display: inline-block; font-size: 12px; padding: 1px 8px; border-radius: 99px; background: var(--code); color: var(--muted); }
+  .empty { color: var(--muted); padding: 10px 0; }
+</style>
+</head>
+<body>
+<header>
+  <span class="brand">flowllm</span>
+  <nav id="tabs">
+    <button data-tab="chat" class="on">Chat</button>
+    <button data-tab="models">Models</button>
+    <button data-tab="bench">Benchmarks</button>
+    <button data-tab="settings">Settings</button>
+  </nav>
+  <span id="status">…</span>
+</header>
+<main>
+
+<section id="chat" class="on">
+  <div class="card">
+    <div class="row">
+      <select id="chat-model" style="min-width: 280px"></select>
+      <button class="primary" id="chat-load">Load</button>
+      <button class="plain" id="chat-unload">Unload</button>
+      <span id="chat-state" class="muted small"></span>
+    </div>
+  </div>
+  <div class="card">
+    <div id="messages"><div class="empty">Load a model, then write a message.</div></div>
+    <textarea id="chat-input" rows="3" placeholder="Message  (Enter sends, Shift+Enter is a new line)"></textarea>
+    <div class="row" style="margin-top: 8px">
+      <button class="primary" id="chat-send">Send</button>
+      <button class="plain" id="chat-clear">New chat</button>
+      <span id="chat-stats" class="muted small"></span>
+    </div>
+  </div>
+</section>
+
+<section id="models">
+  <h2>Ready to run</h2>
+  <div class="card"><table id="prepared"></table></div>
+  <h2>Download a model</h2>
+  <div class="card">
+    <div class="row">
+      <input id="repo" placeholder="Hugging Face repo, e.g. Qwen/Qwen2.5-1.5B-Instruct" style="flex: 1; min-width: 280px">
+      <select id="quant">
+        <option value="int4">int4 (smallest)</option>
+        <option value="int8">int8</option>
+        <option value="none">float16 (no quant)</option>
+      </select>
+      <button class="primary" id="prepare">Download + prepare</button>
+    </div>
+    <p class="muted small">Prepare loads the float16 weights into RAM once. On 16 GB, anything above 7B will swap and take a long time.</p>
+    <table id="suggested"></table>
+  </div>
+  <h2>Downloaded, not prepared yet</h2>
+  <div class="card"><table id="downloads"></table></div>
+  <div class="card" id="model-job" hidden>
+    <div class="row"><strong id="model-job-title"></strong><button class="plain" id="model-job-stop">Stop</button></div>
+    <pre class="log" id="model-job-log"></pre>
+  </div>
+</section>
+
+<section id="bench">
+  <div class="card">
+    <div class="row">
+      <button class="primary" data-bench="quick">Quick test (0.5B)</button>
+      <button class="primary" data-bench="full">Full test (0.5B + 7B + Ollama + llama.cpp)</button>
+      <button class="plain" data-bench="mps-check">Metal check</button>
+      <button class="plain" id="bench-stop">Stop</button>
+    </div>
+    <p class="muted small">A loaded chat model is unloaded first, so it does not take memory from the test. Close big apps for honest numbers. Repeats, tokens and comparisons are in Settings.</p>
+    <div id="bench-job" hidden>
+      <strong id="bench-job-title"></strong> <span id="bench-job-state" class="muted small"></span>
+      <pre class="log" id="bench-job-log"></pre>
+    </div>
+  </div>
+  <h2>Results</h2>
+  <div class="card">
+    <div class="row"><select id="reports" style="min-width: 260px"></select><span id="report-meta" class="muted small"></span></div>
+    <table id="report" style="margin-top: 10px"></table>
+  </div>
+</section>
+
+<section id="settings">
+  <form id="settings-form">
+    <h2>Model loading</h2>
+    <div class="card grid" id="set-engine"></div>
+    <h2>Answers</h2>
+    <div class="card grid" id="set-chat"></div>
+    <h2>Benchmarks</h2>
+    <div class="card grid" id="set-bench"></div>
+    <h2>Models</h2>
+    <div class="card grid" id="set-models"></div>
+    <div class="row">
+      <button class="primary" type="submit">Save</button>
+      <button class="plain" type="button" id="settings-reset">Back to defaults</button>
+      <span id="settings-msg" class="small"></span>
+    </div>
+    <p class="muted small">Model loading settings apply the next time you press Load.</p>
+  </form>
+</section>
+
+</main>
+<script>
+"use strict";
+
+const SETTINGS = [
+  ["set-engine", "device", "Device", "select", ["auto", "mps", "cuda", "cpu"], "auto picks the Apple GPU (mps) on a Mac."],
+  ["set-engine", "dtype", "Compute type", "select", ["auto", "bfloat16", "float16", "float32"], "auto is bfloat16 on a Mac. float16 can overflow on 7B."],
+  ["set-engine", "max_ram", "Memory budget", "text", null, "Empty = free memory minus a safety margin. Example: 6GB"],
+  ["set-engine", "max_vram", "GPU budget", "text", null, "Only for NVIDIA cards. Empty = automatic."],
+  ["set-engine", "max_layers", "Max layers in memory", "text", null, "Empty = as many as fit. 0 streams every layer from the SSD."],
+  ["set-engine", "low_memory", "Low memory mode", "check", null, "Keeps one layer in memory and stores the KV cache in int8."],
+  ["set-engine", "kv_bits", "KV cache bits", "select", [16, 8], "8 halves the memory for the conversation history."],
+  ["set-engine", "prefetch", "Prefetch next layer", "check", null, "Reads the next layer from disk while this one computes."],
+  ["set-engine", "predictor", "Neuron predictor", "check", null, "Experimental. Needs `flowllm predictor` on the model first."],
+  ["set-engine", "predict_budget", "Predictor budget", "number", null, "Share of FFN neurons to keep, 0 to 1."],
+  ["set-chat", "system_prompt", "System prompt", "textarea", null, "Sent before every conversation."],
+  ["set-chat", "max_new_tokens", "Max answer length (tokens)", "number", null, ""],
+  ["set-chat", "temperature", "Temperature", "number", null, "0 = always the most likely word. Higher = more random."],
+  ["set-chat", "top_p", "Top p", "number", null, "Only sample from the most likely words up to this share."],
+  ["set-bench", "bench_repeats", "Repeats", "number", null, "Each timing is run this many times."],
+  ["set-bench", "bench_tokens", "Tokens per run", "number", null, ""],
+  ["set-bench", "compare", "Compare with Ollama / llama.cpp", "select", ["auto", "on", "off"], "auto = when they are installed."],
+  ["set-bench", "airllm", "Also time AirLLM", "check", null, "Only if airllm is installed in this Python."],
+  ["set-bench", "llama_gguf", "llama.cpp model file (.gguf)", "text", null, "Empty = download one. You can point this at an Ollama blob."],
+  ["set-bench", "results_dir", "Results folder", "text", null, ""],
+  ["set-models", "default_quant", "Default download type", "select", ["int4", "int8", "none"], ""],
+  ["set-models", "model_dirs", "Model folders (one per line)", "textarea", null, "Where the Models tab looks for prepared models."],
+];
+
+const $ = (id) => document.getElementById(id);
+const state = { models: null, messages: [], jobId: null, settings: null, reportsLoaded: false };
+
+async function api(path, body) {
+  const options = body === undefined ? {} : {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+  };
+  const response = await fetch(path, options);
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data.error || response.statusText);
+  return data;
+}
+
+function gb(bytes) {
+  if (bytes == null) return "—";
+  return bytes >= 1024 ** 3 ? (bytes / 1024 ** 3).toFixed(1) + " GB" : Math.round(bytes / 1024 ** 2) + " MB";
+}
+
+function el(tag, attrs = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(attrs)) {
+    if (key === "class") node.className = value;
+    else if (key.startsWith("on")) node.addEventListener(key.slice(2), value);
+    else node.setAttribute(key, value);
+  }
+  for (const child of children) node.append(child instanceof Node ? child : String(child ?? ""));
+  return node;
+}
+
+function table(target, head, rows, emptyText) {
+  const node = $(target);
+  node.replaceChildren();
+  if (!rows.length) { node.append(el("tr", {}, el("td", { class: "empty" }, emptyText))); return; }
+  node.append(el("tr", {}, ...head.map((h) => el("th", {}, h))));
+  for (const row of rows) node.append(el("tr", {}, ...row));
+}
+
+function flash(target, text, bad) {
+  const node = $(target);
+  node.textContent = text;
+  node.className = "small " + (bad ? "bad" : "muted");
+}
+
+// -- tabs ----------------------------------------------------------------
+$("tabs").addEventListener("click", (event) => {
+  const tab = event.target.dataset.tab;
+  if (!tab) return;
+  for (const button of $("tabs").children) button.classList.toggle("on", button.dataset.tab === tab);
+  for (const section of document.querySelectorAll("section")) section.classList.toggle("on", section.id === tab);
+  if (tab === "models") loadModels();
+  if (tab === "bench") loadReports();
+});
+
+// -- status --------------------------------------------------------------
+async function refreshStatus() {
+  try {
+    const s = await api("/api/status");
+    const chat = s.chat;
+    let text = `RAM free ${gb(s.ram_available)} of ${gb(s.ram_total)} · swap ${gb(s.swap_used)}`;
+    if (s.job && s.job.running) text += ` · running: ${s.job.title}`;
+    $("status").textContent = text;
+    renderChatState(chat);
+    const running = Boolean(s.job && s.job.running);
+    for (const button of document.querySelectorAll("[data-bench], #prepare")) button.disabled = running;
+    $("chat-load").disabled = running || chat.state === "loading";
+    if (s.job && s.job.running && state.jobId !== s.job.id) followJob(s.job.id);
+  } catch (error) {
+    $("status").textContent = "server not reachable";
+  }
+}
+
+// -- chat ----------------------------------------------------------------
+function renderChatState(chat) {
+  let text = "";
+  if (chat.state === "loading") text = "loading " + (chat.progress || "");
+  if (chat.state === "ready") {
+    const p = chat.placement || {};
+    text = `ready · ${chat.device} · ${chat.dtype} · layers ${p.vram ?? 0} in memory, ${p.disk ?? 0} on disk`;
+  }
+  if (chat.state === "error") text = chat.error;
+  if (chat.state === "empty") text = "no model loaded";
+  $("chat-state").textContent = text;
+  $("chat-state").className = "small " + (chat.state === "error" ? "bad" : "muted");
+  $("chat-send").disabled = chat.state !== "ready";
+  $("chat-unload").disabled = chat.state === "empty";
+}
+
+function renderMessages() {
+  const box = $("messages");
+  box.replaceChildren();
+  if (!state.messages.length) box.append(el("div", { class: "empty" }, "Load a model, then write a message."));
+  for (const message of state.messages) box.append(el("div", { class: "msg " + message.role }, message.content));
+  box.scrollTop = box.scrollHeight;
+}
+
+async function sendMessage() {
+  const text = $("chat-input").value.trim();
+  if (!text || $("chat-send").disabled) return;
+  $("chat-input").value = "";
+  state.messages.push({ role: "user", content: text });
+  const answer = { role: "assistant", content: "" };
+  state.messages.push(answer);
+  renderMessages();
+  $("chat-send").disabled = true;
+  $("chat-stats").textContent = "thinking…";
+  const bubble = $("messages").lastChild;
+  try {
+    const response = await fetch("/api/chat/send", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ messages: state.messages.slice(0, -1) }),
+    });
+    if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error || response.statusText);
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      answer.content += decoder.decode(value, { stream: true });
+      bubble.textContent = answer.content;
+      $("messages").scrollTop = $("messages").scrollHeight;
+    }
+    answer.content = answer.content.trim();
+    const last = (await api("/api/status")).chat.last || {};
+    $("chat-stats").textContent = last.tokens_per_second
+      ? `${last.tokens} tokens · about ${last.tokens_per_second} tok/s · first word after ${last.ttft_seconds} s`
+      : "";
+  } catch (error) {
+    state.messages.pop();
+    renderMessages();
+    flash("chat-stats", error.message, true);
+  }
+  refreshStatus();
+}
+
+$("chat-send").addEventListener("click", sendMessage);
+$("chat-input").addEventListener("keydown", (event) => {
+  if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); sendMessage(); }
+});
+$("chat-clear").addEventListener("click", () => { state.messages = []; renderMessages(); $("chat-stats").textContent = ""; });
+$("chat-load").addEventListener("click", async () => {
+  try {
+    let chat = await api("/api/chat/load", { path: $("chat-model").value });
+    renderChatState(chat);
+    // Poll faster than the status bar while loading, so Send unlocks right away.
+    while (chat.state === "loading") {
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      chat = (await api("/api/status")).chat;
+      renderChatState(chat);
+    }
+  } catch (error) { flash("chat-state", error.message, true); }
+});
+$("chat-unload").addEventListener("click", async () => { renderChatState(await api("/api/chat/unload", {})); });
+
+// -- models --------------------------------------------------------------
+async function loadModels() {
+  const data = await api("/api/models");
+  state.models = data;
+  const select = $("chat-model");
+  const previous = select.value;
+  select.replaceChildren();
+  if (!data.prepared.length) select.append(el("option", { value: "" }, "no prepared model yet (Models tab)"));
+  for (const m of data.prepared) {
+    select.append(el("option", { value: m.path }, `${m.source || m.name} · ${m.quant || "float16"} · ${gb(m.size_bytes)} · ${m.name}`));
+  }
+  if (previous) select.value = previous;
+
+  table("prepared", ["Model", "Type", "Size", "Folder", ""], data.prepared.map((m) => [
+    el("td", {}, m.source || m.name, el("div", { class: "muted small" }, `${m.model_type} · ${m.layers} layers`)),
+    el("td", {}, el("span", { class: "pill" }, m.quant || "float16")),
+    el("td", { class: "num" }, gb(m.size_bytes)),
+    el("td", { class: "muted small" }, m.path),
+    el("td", {}, el("button", { class: "plain", onclick: () => chatWith(m.path) }, "Chat")),
+  ]), "Nothing prepared yet. Download one below.");
+
+  table("downloads", ["Repo", "Size", ""], data.downloads.map((m) => [
+    el("td", {}, m.name, el("div", { class: "muted small" }, m.model_type)),
+    el("td", { class: "num" }, gb(m.size_bytes)),
+    el("td", {}, el("button", { class: "plain", onclick: () => prepare(m.path) }, "Prepare")),
+  ]), "The Hugging Face cache has no other models.");
+
+  table("suggested", ["Suggested", "Size", "Download", ""], data.suggested.map((m) => [
+    el("td", {}, m.repo), el("td", {}, m.params), el("td", { class: "num" }, m.download),
+    el("td", {}, el("button", { class: "plain", onclick: () => { $("repo").value = m.repo; } }, "Use")),
+  ]), "");
+  if (!$("quant").dataset.touched) $("quant").value = data.default_quant;
+}
+
+function chatWith(path) {
+  $("chat-model").value = path;
+  document.querySelector('[data-tab="chat"]').click();
+  $("chat-load").click();
+}
+
+async function prepare(repo) {
+  try {
+    const job = await api("/api/prepare", { repo: repo || $("repo").value, quant: $("quant").value });
+    followJob(job.id);
+  } catch (error) { alert(error.message); }
+}
+$("prepare").addEventListener("click", () => prepare());
+$("quant").addEventListener("change", () => { $("quant").dataset.touched = "1"; });
+$("model-job-stop").addEventListener("click", () => api("/api/job/stop", {}));
+
+// -- jobs ----------------------------------------------------------------
+let polling = null;
+function followJob(id) {
+  if (polling && state.jobId === id) return;
+  state.jobId = id;
+  clearInterval(polling);
+  const tick = async () => {
+    const { job } = await api("/api/job?id=" + id);
+    if (!job) return;
+    const prefix = job.kind === "prepare" ? "model-job" : "bench-job";
+    $(prefix).hidden = false;
+    $(prefix + "-title").textContent = job.title;
+    const log = $(prefix + "-log");
+    const atBottom = log.scrollTop + log.clientHeight >= log.scrollHeight - 20;
+    log.textContent = job.log.join("\n");
+    if (atBottom) log.scrollTop = log.scrollHeight;
+    if (prefix === "bench-job") {
+      $("bench-job-state").textContent = job.running ? "running…" : job.returncode === 0 ? "finished" : `stopped (exit ${job.returncode})`;
+    }
+    if (!job.running) {
+      clearInterval(polling);
+      polling = null;
+      loadModels();
+      if (job.kind === "bench") { state.reportsLoaded = false; loadReports(); }
+      refreshStatus();
+    }
+  };
+  tick();
+  polling = setInterval(tick, 1000);
+}
+
+// -- benchmarks ----------------------------------------------------------
+for (const button of document.querySelectorAll("[data-bench]")) {
+  button.addEventListener("click", async () => {
+    try { followJob((await api("/api/bench", { kind: button.dataset.bench })).id); }
+    catch (error) { alert(error.message); }
+  });
+}
+$("bench-stop").addEventListener("click", () => api("/api/job/stop", {}));
+
+async function loadReports() {
+  if (state.reportsLoaded) return;
+  state.reportsLoaded = true;
+  const reports = await api("/api/reports");
+  const select = $("reports");
+  select.replaceChildren(...reports.map((r) => el("option", { value: r.id }, r.id)));
+  if (!reports.length) { select.append(el("option", {}, "no results yet")); table("report", [], [], "Run a test above."); return; }
+  showReport(reports[0].id);
+}
+$("reports").addEventListener("change", (event) => showReport(event.target.value));
+
+function fmt(value, digits) { return value == null ? "—" : Number(value).toFixed(digits); }
+
+async function showReport(id) {
+  const r = await api("/api/report?id=" + encodeURIComponent(id));
+  $("report-meta").textContent = `${r.machine || ""} · ${r.repeats} repeats · ${r.tokens} tokens${r.quick ? " · quick" : ""}`;
+  const best = Math.max(0, ...r.rows.map((row) => row.tokens_per_second || 0));
+  table("report", ["Step", "tok/s", "First word", "Layers mem / disk", "Output"], r.rows.map((row) => {
+    const ok = row.status === "ok";
+    let output = row.text;
+    if (row.agreement != null) output = `agreement ${fmt(row.agreement, 2)} · cosine ${fmt(row.cosine, 3)}`;
+    if (!ok) output = row.error || row.status;
+    const tps = row.tokens_per_second;
+    const bar = tps ? el("div", { style: `height:4px;border-radius:2px;background:var(--accent);width:${Math.max(3, 100 * tps / best)}%` }) : "";
+    const p = row.placement;
+    return [
+      el("td", {}, row.name),
+      el("td", { class: "num" }, tps == null ? "—" : fmt(tps, 1) + (row.tokens_per_second_std ? " ± " + fmt(row.tokens_per_second_std, 1) : ""), bar),
+      el("td", { class: "num" }, row.ttft_seconds == null ? "—" : fmt(row.ttft_seconds, 2) + " s"),
+      el("td", { class: "num" }, p ? `${(p.vram || 0) + (p.ram || 0)} / ${p.disk || 0}` : "—"),
+      el("td", { class: ok ? "small" : "small bad" }, output),
+    ];
+  }), "This report has no steps.");
+}
+
+// -- settings ------------------------------------------------------------
+function buildSettings(values) {
+  for (const id of ["set-engine", "set-chat", "set-bench", "set-models"]) $(id).replaceChildren();
+  for (const [group, key, label, kind, options, hint] of SETTINGS) {
+    let input;
+    const value = values[key];
+    if (kind === "select") {
+      input = el("select", { name: key }, ...options.map((o) => el("option", { value: o }, o)));
+      input.value = String(value);
+    } else if (kind === "check") {
+      input = el("input", { type: "checkbox", name: key });
+      input.checked = Boolean(value);
+    } else if (kind === "textarea") {
+      input = el("textarea", { name: key, rows: 3 });
+      input.value = Array.isArray(value) ? value.join("\n") : value;
+    } else {
+      input = el("input", { type: kind === "number" ? "number" : "text", name: key, step: "any" });
+      input.value = value ?? "";
+    }
+    const field = el("div", { class: "field" }, el("label", {}, label), input);
+    if (hint) field.append(el("div", { class: "hint" }, hint));
+    $(group).append(field);
+  }
+}
+
+function readSettings() {
+  const out = {};
+  for (const [, key, , kind, options] of SETTINGS) {
+    const input = document.querySelector(`[name="${key}"]`);
+    if (kind === "check") out[key] = input.checked;
+    else if (kind === "select" && typeof options[0] === "number") out[key] = Number(input.value);
+    else if (kind === "number") out[key] = Number(input.value);
+    else out[key] = input.value;
+  }
+  return out;
+}
+
+$("settings-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  try {
+    state.settings = await api("/api/settings", readSettings());
+    buildSettings(state.settings);
+    flash("settings-msg", "Saved.");
+    state.reportsLoaded = false;
+  } catch (error) { flash("settings-msg", error.message, true); }
+});
+$("settings-reset").addEventListener("click", async () => {
+  const defaults = await api("/api/settings/defaults").catch(() => null);
+  if (defaults) { buildSettings(defaults); flash("settings-msg", "Defaults filled in. Press Save to keep them."); }
+});
+
+// -- start ---------------------------------------------------------------
+(async () => {
+  state.settings = await api("/api/settings");
+  buildSettings(state.settings);
+  await loadModels();
+  await refreshStatus();
+  setInterval(refreshStatus, 2000);
+})();
+</script>
+</body>
+</html>

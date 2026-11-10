@@ -36,7 +36,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
 
-COMMANDS = ("info", "prepare", "plan", "chat", "predictor", "bench", "mps-check", "selftest")
+COMMANDS = ("info", "prepare", "plan", "chat", "predictor", "bench", "mps-check", "selftest", "ui")
 
 
 class _Parser(argparse.ArgumentParser):
@@ -148,6 +148,11 @@ def build_parser() -> _Parser:
     selftest.add_argument("--tokens", type=int, default=16)
     selftest.add_argument("--dest", default=str(Path.home() / "flowllm-results"), help="directory for the zip")
     selftest.set_defaults(func=cmd_selftest)
+
+    ui = sub.add_parser("ui", parents=[common], help="open the local web page: chat, models, benchmarks, settings")
+    ui.add_argument("--port", type=int, default=8642)
+    ui.add_argument("--no-open", action="store_true", help="do not open a browser tab")
+    ui.set_defaults(func=cmd_ui)
 
     tune = sub.add_parser("tune", parents=[common], help="try a few switches and keep the fast accurate one")
     tune.add_argument("model", help="prepared model directory")
@@ -396,6 +401,13 @@ def cmd_selftest(args) -> int:
         banner=not args.no_banner,
     )
     return 0 if report.get("zip") else 1
+
+
+def cmd_ui(args) -> int:
+    from .webui import serve
+
+    serve(port=args.port, open_browser=not args.no_open)
+    return 0
 
 
 def cmd_tune(args) -> int:
