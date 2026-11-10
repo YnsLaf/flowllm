@@ -13,6 +13,7 @@
           "tokens_per_second": 71.05265233384914,
           "tokens_per_second_std": 1.1423616241009122,
           "ttft_seconds": 0.007078499998897314,
+          "peak_rss_bytes": 1159146154.6666667,
           "correct_text": true,
           "text": "A transformer layer is an intermediate layer between the input and output layers of a neural"
         },
@@ -21,6 +22,7 @@
           "tokens_per_second": 71.59192596467874,
           "tokens_per_second_std": 0.6164275175551627,
           "ttft_seconds": 0.006592805999389384,
+          "peak_rss_bytes": 1295690410.6666667,
           "correct_text": true,
           "text": "A transformer layer is an intermediate layer between the input and output layers of a neural"
         },
@@ -29,6 +31,7 @@
           "tokens_per_second": 70.83933438045734,
           "tokens_per_second_std": 1.3431897179497272,
           "ttft_seconds": 0.007707319666224066,
+          "peak_rss_bytes": 1297874944.0,
           "correct_text": true,
           "text": "A transformer layer is an algorithm that processes data by transforming it into a more structured"
         },
@@ -37,6 +40,7 @@
           "tokens_per_second": 0.3164834651121215,
           "tokens_per_second_std": 0.11906979552600806,
           "ttft_seconds": 3.475552555667188,
+          "peak_rss_bytes": 4125895338.6666665,
           "correct_text": false,
           "text": "\u5773 t\u00f4_\u741b [ Erectile [ G"
         },
@@ -45,6 +49,7 @@
           "tokens_per_second": null,
           "tokens_per_second_std": null,
           "ttft_seconds": null,
+          "peak_rss_bytes": null,
           "correct_text": false,
           "text": ""
         }
@@ -61,6 +66,7 @@
           "tokens_per_second": 76.58503882283348,
           "tokens_per_second_std": 0.6879109505772805,
           "ttft_seconds": 0.019369041999501253,
+          "peak_rss_bytes": 1159495680.0,
           "correct_text": true,
           "text": "A transformer layer is an intermediate layer between the input and output layers of a neural"
         },
@@ -69,6 +75,7 @@
           "tokens_per_second": 75.58793102406959,
           "tokens_per_second_std": 2.3142152281185937,
           "ttft_seconds": 0.01950379133389409,
+          "peak_rss_bytes": 1296203776.0,
           "correct_text": true,
           "text": "A transformer layer is an intermediate layer between the input and output layers of a neural"
         },
@@ -77,6 +84,7 @@
           "tokens_per_second": 76.172013016685,
           "tokens_per_second_std": 0.962509704733497,
           "ttft_seconds": 0.02007168033499814,
+          "peak_rss_bytes": 1295734101.3333333,
           "correct_text": true,
           "text": "A transformer layer is an algorithm that processes data by transforming it into a more structured"
         },
@@ -85,6 +93,7 @@
           "tokens_per_second": 0.16688339304608193,
           "tokens_per_second_std": 0.08923812580362739,
           "ttft_seconds": 6.562897708665939,
+          "peak_rss_bytes": 3760646826.6666665,
           "correct_text": true,
           "text": "A transformer layer processes input data by performing"
         },
@@ -93,6 +102,7 @@
           "tokens_per_second": 0.08186091866178129,
           "tokens_per_second_std": 0.012657416393656995,
           "ttft_seconds": 10.717727013999442,
+          "peak_rss_bytes": 4404499797.333333,
           "correct_text": true,
           "text": "A transformer layer processes input sequences by attending"
         }
@@ -109,6 +119,7 @@
           "tokens_per_second": 78.52919924976905,
           "tokens_per_second_std": 0.9305186128338139,
           "ttft_seconds": 0.01919629166877712,
+          "peak_rss_bytes": 1159157077.3333333,
           "correct_text": true,
           "text": "A transformer layer is an intermediate layer between the input and output layers of a neural"
         },
@@ -117,6 +128,7 @@
           "tokens_per_second": 32.56118160762194,
           "tokens_per_second_std": 0.08095745819761292,
           "ttft_seconds": 0.2776493193341594,
+          "peak_rss_bytes": 631821653.3333334,
           "correct_text": true,
           "text": "A transformer layer is an intermediate layer between the input and output layers of a neural"
         },
@@ -125,6 +137,7 @@
           "tokens_per_second": 31.365919805655484,
           "tokens_per_second_std": 0.05523093087994644,
           "ttft_seconds": 0.28337016666773707,
+          "peak_rss_bytes": 631941802.6666666,
           "correct_text": true,
           "text": "A transformer layer is an algorithm that processes data by transforming it into a more structured"
         },
@@ -133,6 +146,7 @@
           "tokens_per_second": 0.5742475762188196,
           "tokens_per_second_std": 0.0,
           "ttft_seconds": 3.3015385409999,
+          "peak_rss_bytes": 614940672.0,
           "correct_text": false,
           "text": "!!!!!!!!"
         },
@@ -141,6 +155,7 @@
           "tokens_per_second": null,
           "tokens_per_second_std": null,
           "ttft_seconds": null,
+          "peak_rss_bytes": null,
           "correct_text": false,
           "text": ""
         },
@@ -149,6 +164,7 @@
           "tokens_per_second": null,
           "tokens_per_second_std": null,
           "ttft_seconds": null,
+          "peak_rss_bytes": null,
           "correct_text": true,
           "text": "A transformer layer processes input sequences by attending to different pos\u001b[3D\u001b[K\npositions within the sequence to capt"
         },
@@ -157,6 +173,7 @@
           "tokens_per_second": null,
           "tokens_per_second_std": null,
           "ttft_seconds": null,
+          "peak_rss_bytes": null,
           "correct_text": false,
           "text": ""
         }
@@ -173,6 +190,7 @@
           "tokens_per_second": 62.767134452384575,
           "tokens_per_second_std": 13.975891690968473,
           "ttft_seconds": 0.023681166334426962,
+          "peak_rss_bytes": 1159823360.0,
           "correct_text": true,
           "text": "A transformer layer is an intermediate layer between the input and output layers of a neural"
         },
@@ -181,6 +199,7 @@
           "tokens_per_second": 56.27992307367837,
           "tokens_per_second_std": 26.25957586811347,
           "ttft_seconds": 0.07363804166622383,
+          "peak_rss_bytes": 1298279082.6666667,
           "correct_text": true,
           "text": "A transformer layer is an intermediate layer between the input and output layers of a neural"
         },
@@ -189,6 +208,7 @@
           "tokens_per_second": 71.60417598680844,
           "tokens_per_second_std": 2.052744164037082,
           "ttft_seconds": 0.019416069003151886,
+          "peak_rss_bytes": 1299120128.0,
           "correct_text": true,
           "text": "A transformer layer is an algorithm that processes data by transforming it into a more structured"
         },
@@ -197,6 +217,7 @@
           "tokens_per_second": null,
           "tokens_per_second_std": null,
           "ttft_seconds": null,
+          "peak_rss_bytes": null,
           "correct_text": false,
           "text": ""
         },
@@ -205,6 +226,7 @@
           "tokens_per_second": null,
           "tokens_per_second_std": null,
           "ttft_seconds": null,
+          "peak_rss_bytes": null,
           "correct_text": false,
           "text": ""
         },
@@ -213,6 +235,7 @@
           "tokens_per_second": 22.987184644560656,
           "tokens_per_second_std": null,
           "ttft_seconds": 0.243327,
+          "peak_rss_bytes": null,
           "correct_text": true,
           "text": "A transformer layer processes sequences of data, such as text or time series, by"
         },
@@ -221,6 +244,7 @@
           "tokens_per_second": null,
           "tokens_per_second_std": null,
           "ttft_seconds": null,
+          "peak_rss_bytes": null,
           "correct_text": false,
           "text": "Loading model... |\b-\b\\\b|\b/\b-\b\\\b|\b/\b-\b\\\b|\b/\b-\b\\\b|\b/\b-\b\\\b|\b/\b-\b\\\b|\b/\b-\b\\\b|\b/\b-\b\\\b|\b/\b-\b\\\b|\b/\b-\b\\\b|\b/\b-\b\\\b|\b/\b-\b\\\b|\b/\b-\b\\\b|"
         }
@@ -237,6 +261,7 @@
           "tokens_per_second": 73.55367826805733,
           "tokens_per_second_std": 1.6042398270654763,
           "ttft_seconds": 0.019740735995583236,
+          "peak_rss_bytes": 1160282112.0,
           "correct_text": true,
           "text": "A transformer layer is an intermediate layer between the input and output layers of a neural"
         },
@@ -245,6 +270,7 @@
           "tokens_per_second": 60.39786875099227,
           "tokens_per_second_std": 19.67186828760342,
           "ttft_seconds": 0.04210487499949522,
+          "peak_rss_bytes": 1299715413.3333333,
           "correct_text": true,
           "text": "A transformer layer is an intermediate layer between the input and output layers of a neural"
         },
@@ -253,6 +279,7 @@
           "tokens_per_second": 54.98978104478049,
           "tokens_per_second_std": 27.405810486497025,
           "ttft_seconds": 0.07614566666597966,
+          "peak_rss_bytes": 1299955712.0,
           "correct_text": true,
           "text": "A transformer layer is an algorithm that processes data by transforming it into a more structured"
         },
@@ -261,6 +288,7 @@
           "tokens_per_second": 4.363561384376226,
           "tokens_per_second_std": 0.0036472439668550987,
           "ttft_seconds": 2.193344020997756,
+          "peak_rss_bytes": 629301248.0,
           "correct_text": true,
           "text": "A transformer layer processes input sequences by attending"
         },
@@ -269,6 +297,7 @@
           "tokens_per_second": 4.031995573037992,
           "tokens_per_second_std": 0.0027129392558357256,
           "ttft_seconds": 2.3015779859997565,
+          "peak_rss_bytes": 635409749.3333334,
           "correct_text": true,
           "text": "A transformer layer processes input sequences by attending"
         },
@@ -277,6 +306,7 @@
           "tokens_per_second": 27.580690758400046,
           "tokens_per_second_std": null,
           "ttft_seconds": 0.189148,
+          "peak_rss_bytes": null,
           "correct_text": true,
           "text": "A transformer layer processes input sequences by attending to different positions within the sequence, enabling"
         },
@@ -285,6 +315,7 @@
           "tokens_per_second": null,
           "tokens_per_second_std": null,
           "ttft_seconds": null,
+          "peak_rss_bytes": null,
           "correct_text": false,
           "text": "Loading model... |\b-\b\\\b|\b/\b-\b\\\b|\b/\b-\b\\\b|\b/\b-\b\\\b|\b/\b-\b\\\b|\b/\b-\b\\\b|\b/\b-\b\\\b|\b/\b-\b\\\b|\b/\b-\b\\\b|\b/\b-\b\\\b|\b/\b-\b\\\b|\b/\b-\b\\\b|\b/\b-\b\\\b|"
         }
@@ -301,6 +332,7 @@
           "tokens_per_second": 69.86289006501971,
           "tokens_per_second_std": 2.842924982229283,
           "ttft_seconds": 0.020719444335554726,
+          "peak_rss_bytes": 1161155925.3333333,
           "correct_text": true,
           "text": "A transformer layer is an intermediate layer between the input and output layers of a neural"
         },
@@ -309,6 +341,7 @@
           "tokens_per_second": 60.46068058629351,
           "tokens_per_second_std": 23.28132105687489,
           "ttft_seconds": 0.041204389000389106,
+          "peak_rss_bytes": 1299032746.6666667,
           "correct_text": true,
           "text": "A transformer layer is an intermediate layer between the input and output layers of a neural"
         },
@@ -317,6 +350,7 @@
           "tokens_per_second": 52.98562205108286,
           "tokens_per_second_std": 14.303738429332046,
           "ttft_seconds": 0.04169524966952546,
+          "peak_rss_bytes": 1196206762.6666667,
           "correct_text": true,
           "text": "A transformer layer is an algorithm that processes data by transforming it into a more structured"
         },
@@ -325,6 +359,7 @@
           "tokens_per_second": 4.309285108177838,
           "tokens_per_second_std": 0.00849249073850109,
           "ttft_seconds": 2.212157958500029,
+          "peak_rss_bytes": 629432320.0,
           "correct_text": true,
           "text": "A transformer layer processes input sequences by attending"
         },
@@ -333,6 +368,7 @@
           "tokens_per_second": 4.000551175736176,
           "tokens_per_second_std": 0.011132075633208451,
           "ttft_seconds": 2.3209117503332286,
+          "peak_rss_bytes": 635065685.3333334,
           "correct_text": true,
           "text": "A transformer layer processes input sequences by attending"
         },
@@ -341,6 +377,7 @@
           "tokens_per_second": 25.204019133867167,
           "tokens_per_second_std": 1.119746160764243,
           "ttft_seconds": 0.18608433333333338,
+          "peak_rss_bytes": 4385832960.0,
           "correct_text": true,
           "text": "A transformer layer processes input sequences by attending to different positions in the sequence, then"
         },
@@ -349,6 +386,7 @@
           "tokens_per_second": 26.37982998199577,
           "tokens_per_second_std": null,
           "ttft_seconds": 0.207496,
+          "peak_rss_bytes": null,
           "correct_text": true,
           "text": "A transformer layer processes sequences of data by attending to different positions in the sequence,"
         },
@@ -357,10 +395,46 @@
           "tokens_per_second": 25.6,
           "tokens_per_second_std": null,
           "ttft_seconds": 0.11081,
+          "peak_rss_bytes": null,
           "correct_text": true,
           "text": "A transformer layer processes input sequences by attending to different positions in the sequence, then"
         }
       }
     }
-  ]
+  ],
+  "big": {
+    "report": "mac-20261110-210309",
+    "label": "14B, PR #12",
+    "note": "flowllm selftest --big: one 8.99 GB GGUF on all three",
+    "started": "2026-11-10T20:03:09.025333+00:00",
+    "rows": {
+      "bench 14b-llamacpp": {
+        "status": "ok",
+        "tokens_per_second": 13.757876235586474,
+        "tokens_per_second_std": 0.1439172846815003,
+        "ttft_seconds": 0.362049,
+        "peak_rss_bytes": 9228337152.0,
+        "correct_text": true,
+        "text": "A transformer layer processes input sequences by applying self-attention mechanisms to capture dependencies between"
+      },
+      "compare llama.cpp-14b": {
+        "status": "ok",
+        "tokens_per_second": 13.88,
+        "tokens_per_second_std": null,
+        "ttft_seconds": 0.34241000000000005,
+        "peak_rss_bytes": null,
+        "correct_text": true,
+        "text": "A transformer layer processes input sequences by applying self-attention mechanisms to capture dependencies between"
+      },
+      "compare ollama-14b": {
+        "status": "ok",
+        "tokens_per_second": 14.294060996331787,
+        "tokens_per_second_std": null,
+        "ttft_seconds": 0.399972,
+        "peak_rss_bytes": null,
+        "correct_text": true,
+        "text": "A transformer layer processes input data using self-attention mechanisms to weigh the importance of"
+      }
+    }
+  }
 }

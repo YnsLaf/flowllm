@@ -43,6 +43,8 @@ The Python object is `llama_cpp.Llama`. Generation uses its completion call. tok
 
 Qwen2.5-32B Q4_K_M is about 20 GB. The same plan applies, and on 16 GB a dense 20 GB file will page. `--big` does not download the 32B file.
 
+Measured on the M5 (16 GB, about 9.3 GB available before the run), `flowllm selftest --big`, report `mac-20261110-210309`, greedy, 16 tokens: flowllm on llama.cpp 13.76 ± 0.14 tok/s (TTFT 0.36 s, all 48 blocks on Metal, mlock off), `llama-bench` 13.88 tok/s, Ollama 14.29 tok/s (the same GGUF under a temporary tag). Swap in use peaked at 3.7 GB during the flowllm row (2.0 GB before the run). The file still fit in the free memory, so this is the same-speed case, not yet the larger-than-RAM case. 32B has not been measured.
+
 `--big` does not run `flowllm prepare` on Qwen2.5-14B. That prepare downloads the float16 checkpoint, which is about 28 GB, and holds it in RAM. The 14B target in the selftest is the 8.99 GB GGUF through this backend.
 
 ## Where the GGUF comes from
@@ -70,4 +72,4 @@ flowllm chat ollama:qwen2.5:7b
 flowllm chat ~/models/Qwen2.5-7B-Instruct-Q4_K_M.gguf --gpu-layers -1 --n-ctx 4096
 ```
 
-A GGUF runs on llama.cpp automatically; `--backend flowllm` or `--backend llamacpp` forces one. `--backend llamacpp` does not accept a `flowllm prepare` directory. When `llama-cpp-python` imports, `flowllm selftest` adds a `bench 7b-llamacpp` row (`0.5b-llamacpp` with `--quick`) that times the same GGUF as the `llama.cpp` comparison, through this backend, with llama.cpp's own counters. `--big` is not implemented.
+A GGUF runs on llama.cpp automatically; `--backend flowllm` or `--backend llamacpp` forces one. `--backend llamacpp` does not accept a `flowllm prepare` directory. When `llama-cpp-python` imports, `flowllm selftest` adds a `bench 7b-llamacpp` row (`0.5b-llamacpp` with `--quick`) that times the same GGUF as the `llama.cpp` comparison, through this backend, with llama.cpp's own counters. `flowllm selftest --big` runs only the 14B rows: flowllm on llama.cpp, `llama-bench`, and Ollama, all on the one 8.99 GB GGUF. Ollama gets that file through `ollama create` under a temporary tag that is removed after the timing, so nothing is downloaded twice.
