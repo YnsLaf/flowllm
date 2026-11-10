@@ -144,3 +144,27 @@ def test_summary_mentions_a_native_error(tmp_path):
         {"started": "t", "quick": True, "airllm": False, "environment": {"native_error": "no compiler"}, "steps": []},
     )
     assert "no compiler" in path.read_text(encoding="utf-8")
+
+
+def test_big_runs_only_the_14b_rows_on_one_gguf():
+    from flowllm.selftest import GGUF_ENGINE, HUGE, _kind, build_big_jobs
+
+    jobs = build_big_jobs(tokens=16, compare=True, gguf=True)
+    assert [job.name for job in jobs] == ["14b-llamacpp", "llama.cpp-14b", "ollama-14b"]
+    assert {job.model_id for job in jobs} == {HUGE}
+    assert jobs[0].external == GGUF_ENGINE
+    assert all(_kind(job) == "14b" for job in jobs)
+    assert [job.name for job in build_big_jobs(tokens=16, compare=False, gguf=False)] == []
+
+
+def test_the_7b_override_does_not_leak_into_the_14b_rows(monkeypatch, tmp_path):
+    from flowllm import selftest
+
+    monkeypatch.setenv("FLOWLLM_LLAMA_GGUF", "/somewhere/7b.gguf")
+    monkeypatch.setattr(selftest, "_download_gguf", lambda repo, filename, size: str(tmp_path / filename))
+    monkeypatch.setattr("flowllm.backends.gguf_files.ollama_root", lambda: tmp_path / "no-ollama")
+    big = selftest.build_big_jobs(tokens=16, compare=False, gguf=True)[0]
+    model, _ = selftest.gguf_for(big)
+    assert model.endswith("Qwen2.5-14B-Instruct-Q4_K_M.gguf")
+    seven = selftest.Job("7b-llamacpp", selftest.LARGE, None, 16, external=selftest.GGUF_ENGINE)
+    assert selftest.gguf_for(seven)[0] == "/somewhere/7b.gguf"
