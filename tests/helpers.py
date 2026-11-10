@@ -23,7 +23,9 @@ def make_tokenizer(vocab_size: int) -> PreTrainedTokenizerFast:
     )
 
 
-def save_tiny_qwen(path: Path, seed: int = 0, layers: int = 2, intermediate: int = 64) -> None:
+def save_tiny_qwen(
+    path: Path, seed: int = 0, layers: int = 2, intermediate: int = 64, tied: bool = True
+) -> None:
     from transformers import Qwen2Config, Qwen2ForCausalLM
 
     config = Qwen2Config(
@@ -34,7 +36,7 @@ def save_tiny_qwen(path: Path, seed: int = 0, layers: int = 2, intermediate: int
         num_attention_heads=4,
         num_key_value_heads=2,
         max_position_embeddings=64,
-        tie_word_embeddings=True,
+        tie_word_embeddings=tied,
         eos_token_id=None,
         pad_token_id=0,
     )
