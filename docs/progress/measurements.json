@@ -478,5 +478,43 @@
         }
       }
     }
+  ],
+  "milestones": [
+    {
+      "report": "mac-20261109-203633",
+      "step": "bench 0.5b-fp16",
+      "model": "0.5B",
+      "bytes": 1004052480,
+      "file": "Qwen2.5-0.5B-Instruct, float16, prepared",
+      "started": "2026-11-09T19:36:33.252872+00:00",
+      "tokens_per_second": 59.56017250630057
+    },
+    {
+      "report": "mac-20261109-211353",
+      "step": "bench 7b-int8",
+      "model": "7B",
+      "bytes": 7635390464,
+      "file": "Qwen2.5-7B-Instruct, int8, prepared",
+      "started": "2026-11-09T20:13:53.515974+00:00",
+      "tokens_per_second": 0.16688339304608193
+    },
+    {
+      "report": "mac-20261110-210309",
+      "step": "bench 14b-llamacpp",
+      "model": "14B",
+      "bytes": 8988110976,
+      "file": "Qwen2.5-14B-Instruct-Q4_K_M.gguf",
+      "started": "2026-11-10T20:03:09.025333+00:00",
+      "tokens_per_second": 13.757876235586474
+    },
+    {
+      "report": "mac-20261110-215949",
+      "step": "bench 32b-llamacpp",
+      "model": "32B",
+      "bytes": 19851336576,
+      "file": "Qwen2.5-32B-Instruct-Q4_K_M.gguf",
+      "started": "2026-11-10T20:59:49.052959+00:00",
+      "tokens_per_second": 0.18069414780239304
+    }
   ]
 }
