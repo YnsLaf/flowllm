@@ -50,6 +50,7 @@ Author = "https://github.com/YnsLaf"
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
+llamacpp = ["llama-cpp-python>=0.3"]
 
 [project.scripts]
 flowllm = "flowllm.cli:main"

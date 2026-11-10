@@ -68,7 +68,12 @@ def test_scan_finds_prepared_models_one_level_down(tmp_path):
 def test_scan_downloads_reads_the_hub_layout(tmp_path):
     snapshot = tmp_path / "models--Qwen--Tiny" / "snapshots" / "abc"
     snapshot.mkdir(parents=True)
-    (snapshot / "config.json").write_text(json.dumps({"model_type": "qwen2"}), encoding="utf-8")
+    (snapshot / "config.json").write_text(
+        json.dumps({"model_type": "qwen2", "architectures": ["Qwen2ForCausalLM"]}), encoding="utf-8"
+    )
+    speech = tmp_path / "models--openai--whisper" / "snapshots" / "abc"
+    speech.mkdir(parents=True)
+    (speech / "config.json").write_text(json.dumps({"architectures": ["WhisperForConditionalGeneration"]}), encoding="utf-8")
     (tmp_path / "models--Qwen--Tiny" / "blobs").mkdir()
     (tmp_path / "models--Qwen--Tiny" / "blobs" / "x").write_bytes(b"1234")
     (tmp_path / "models--Broken" / "snapshots" / "abc").mkdir(parents=True)
@@ -115,30 +120,24 @@ def test_reports_become_rows(tmp_path):
 
 
 # -- HTTP ---------------------------------------------------------------------
-class _FakePlan:
-    def counts(self):
-        return {"vram": 2, "ram": 0, "disk": 0}
-
-
 class _FakeEngine:
-    plan = _FakePlan()
-    device = "cpu"
-    dtype = torch.float32
-    tokenizer = None
-
-    def __init__(self, path, on_step=None, **kwargs):
+    def __init__(self, path, on_step=None, settings=None):
         self.path = path
-        self.kwargs = kwargs
+        self.settings = settings
         self.closed = False
+        self.messages = None
         if on_step:
             on_step(1, 1, "ready")
 
-    def encode(self, prompt, messages=None):
+    def stream(self, messages, max_new_tokens, temperature, top_p):
         self.messages = messages
-        return torch.tensor([[1, 2]])
-
-    def generate(self, **kwargs):
         yield from ("Hello", " there")
+
+    def info(self):
+        return {"backend": "fake", "device": "cpu", "dtype": "float32", "in_memory": 2, "on_disk": 0}
+
+    def count_tokens(self, text):
+        return len(text.split())
 
     def close(self):
         self.closed = True
@@ -204,9 +203,10 @@ def test_chat_loads_streams_and_unloads(served):
             break
         time.sleep(0.02)
     assert app.chat.state == "ready"
-    assert app.chat.engine.kwargs["kv_bits"] == 16
+    assert app.chat.engine.settings.kv_bits == 16
     status, text = _call(base, "/api/chat/send", {"messages": [{"role": "user", "content": "hi"}]})
     assert status == 200 and text == "Hello there"
+    assert app.chat.last_stats["tokens"] == 2
     assert app.chat.engine.messages[0]["role"] == "system"
     status, error = _call(base, "/api/chat/send", {"messages": []})
     assert status == 400

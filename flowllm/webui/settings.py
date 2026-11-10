@@ -33,6 +33,9 @@ class Settings:
     prefetch: bool = True
     predictor: bool = False
     predict_budget: float = 0.5
+    # llama.cpp (GGUF files).
+    gpu_layers: str = "auto"
+    context_length: int = 4096
     # Generation.
     system_prompt: str = "You are a helpful assistant."
     max_new_tokens: int = 256
@@ -145,4 +148,8 @@ def _coerce(name: str, value, default):
     if name == "max_layers" and text:
         if not text.isdigit():
             raise ValueError("max_layers must be a whole number or empty")
+    if name == "gpu_layers":
+        text = text or "auto"
+        if text != "auto" and not text.lstrip("-").isdigit():
+            raise ValueError("gpu_layers must be auto or a whole number (-1 = all)")
     return text

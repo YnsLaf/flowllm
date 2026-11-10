@@ -24,8 +24,12 @@ At load, flowllm reads the file size and `{architecture}.block_count` from the G
 | --- | --- | --- | --- |
 | Fits, GPU present | yes | yes | all (`-1`) |
 | Fits, CPU only | yes | yes | 0 |
-| Larger than the budget, GPU present, layer count known | yes | no | as many blocks as the budget can hold |
+| Larger than the budget, unified memory (Apple Silicon), file within Metal's working-set limit | yes | no | all (`-1`) |
+| Larger than the budget, unified memory, file above that limit | yes | no | as many blocks as the limit holds |
+| Larger than the budget, discrete GPU, layer count known | yes | no | as many blocks as the budget can hold |
 | Larger than the budget, layer count unknown | yes | no | 0 |
+
+The unified-memory rows were added after the first Mac run. With 4.9 GB free, the 7B Q4_K_M file (4.68 GB) did not fit the budget, and the discrete-GPU rule put 10 of 28 blocks on Metal and the rest on the CPU: 21.5 tok/s. On Apple Silicon the CPU and the GPU read the same pages, so the CPU blocks saved no memory and only ran slower. Every block on Metal measured 25.6 tok/s on the same file. Metal's working-set limit is estimated as three quarters of RAM; the M5 with 16 GB reported `recommendedMaxWorkingSetSize = 12713.12 MB`.
 
 mlock is refused when the file is larger than the budget. Locking a 20 GB file on a 16 GB machine fails or swaps immediately.
 
@@ -40,6 +44,10 @@ The Python object is `llama_cpp.Llama`. Generation uses its completion call. tok
 Qwen2.5-32B Q4_K_M is about 20 GB. The same plan applies, and on 16 GB a dense 20 GB file will page. `--big` does not download the 32B file.
 
 `--big` does not run `flowllm prepare` on Qwen2.5-14B. That prepare downloads the float16 checkpoint, which is about 28 GB, and holds it in RAM. The 14B target in the selftest is the 8.99 GB GGUF through this backend.
+
+## Where the GGUF comes from
+
+`flowllm chat` and the web page accept a `.gguf` path, a GGUF in the Hugging Face cache, or `ollama:NAME:TAG`. Ollama keeps each model as a content-addressed blob whose manifest names it; that blob is a plain GGUF, so flowllm maps it in place and nothing is downloaded or copied. The self-test uses the same order for both llama.cpp rows: `FLOWLLM_LLAMA_GGUF`, then a pulled Ollama model of the right size, then the bartowski single-file download.
 
 ## Install
 
@@ -58,10 +66,8 @@ There is no Metal wheel in the default `pip install llama-cpp-python` for every 
 ## Commands
 
 ```bash
-flowllm chat ~/models/Qwen2.5-7B-Instruct-Q4_K_M.gguf --backend llamacpp
-flowllm selftest --big
+flowllm chat ollama:qwen2.5:7b
+flowllm chat ~/models/Qwen2.5-7B-Instruct-Q4_K_M.gguf --gpu-layers -1 --n-ctx 4096
 ```
 
-`--backend llamacpp` does not accept a `flowllm prepare` directory. The default backend is still the safetensors engine.
-
-No tok/s is claimed here. This machine has no Metal GPU, and llama-cpp-python was not built on it.
+A GGUF runs on llama.cpp automatically; `--backend flowllm` or `--backend llamacpp` forces one. `--backend llamacpp` does not accept a `flowllm prepare` directory. When `llama-cpp-python` imports, `flowllm selftest` adds a `bench 7b-llamacpp` row (`0.5b-llamacpp` with `--quick`) that times the same GGUF as the `llama.cpp` comparison, through this backend, with llama.cpp's own counters. `--big` is not implemented.

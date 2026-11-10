@@ -102,12 +102,23 @@ def build_parser() -> _Parser:
     plan.set_defaults(func=cmd_plan)
 
     chat = sub.add_parser("chat", parents=[common], help="chat with a model")
-    chat.add_argument("model", help="prepared directory, local HF directory, or repo id")
+    chat.add_argument(
+        "model",
+        help="prepared directory, local HF directory, repo id, a .gguf file, or ollama:NAME:TAG",
+    )
     _add_runtime_flags(chat, with_predictor=True)
     chat.add_argument("--max-new-tokens", type=int, default=256)
     chat.add_argument("--temperature", type=float, default=0.7)
     chat.add_argument("--top-p", type=float, default=0.9)
     chat.add_argument("--quant", choices=("int8", "int4"), default=None)
+    chat.add_argument(
+        "--backend",
+        choices=("auto", "flowllm", "llamacpp"),
+        default="auto",
+        help="auto runs a GGUF on llama.cpp and everything else on the flowllm engine",
+    )
+    chat.add_argument("--gpu-layers", type=int, default=None, help="llama.cpp: blocks on the GPU (-1 = all)")
+    chat.add_argument("--n-ctx", type=int, default=4096, help="llama.cpp: context length in tokens")
     chat.set_defaults(func=cmd_chat)
 
     predict = sub.add_parser("predictor", parents=[common], help="fit the optional activation predictor")
@@ -323,6 +334,13 @@ def cmd_chat(args) -> int:
     out = console()
     if not args.no_banner:
         show_banner(out, animate=out.is_terminal)
+    from .backends.gguf_files import resolve as resolve_gguf
+
+    gguf = resolve_gguf(args.model) if args.backend != "flowllm" else None
+    if args.backend == "llamacpp" and gguf is None:
+        raise FileNotFoundError(f"{args.model} is not a GGUF file or an Ollama model (ollama:NAME:TAG).")
+    if gguf is not None:
+        return _chat_gguf(args, gguf, out)
     directory = resolve_model(args.model, args.quant, out)
     engine = _engine_from_args(args, directory, out)
     counts = engine.plan.counts()
@@ -370,6 +388,45 @@ def cmd_chat(args) -> int:
             frac = sum(engine.stats.neuron_fraction) / len(engine.stats.neuron_fraction)
             out.print(f"[dim]sparsity  neurons {frac:.0%}  ffn cosine {avg:.3f}[/dim]")
     engine.close()
+    return 0
+
+
+def _chat_gguf(args, path: Path, out) -> int:
+    from .backends.llamacpp import LlamaCppSession
+
+    session = LlamaCppSession(path, n_ctx=args.n_ctx, max_ram=args.max_ram, n_gpu_layers=args.gpu_layers)
+    plan = session.plan
+    gpu = "all" if plan["n_gpu_layers"] < 0 else plan["n_gpu_layers"]
+    out.print(
+        f"[{ACCENT}]llama.cpp[/]  {path.name}  {format_bytes(plan['file_bytes'])}  "
+        f"gpu layers {gpu} of {plan.get('n_layers') or '?'}  mlock {'on' if plan['use_mlock'] else 'off'}"
+    )
+    out.print("[dim]/exit  /clear[/dim]\n")
+    messages: list[dict] = []
+    while True:
+        try:
+            prompt = out.input("[bold]you[/]  ").strip()
+        except EOFError:
+            out.print()
+            break
+        if not prompt:
+            continue
+        if prompt in {"/exit", "/quit"}:
+            break
+        if prompt == "/clear":
+            messages.clear()
+            out.print("[dim]context cleared[/dim]")
+            continue
+        messages.append({"role": "user", "content": prompt})
+        out.print(f"[{ACCENT}]flowllm[/]  ", end="")
+        parts: list[str] = []
+        for piece in session.chat(messages, args.max_new_tokens, args.temperature, args.top_p):
+            parts.append(piece)
+            out.print(piece, end="")
+        tok_s, _ttft = session.perf()
+        out.print(f"\n[dim]{tok_s:.1f} tok/s[/dim]\n" if tok_s else "\n")
+        messages.append({"role": "assistant", "content": "".join(parts).strip()})
+    session.close()
     return 0
 
 
