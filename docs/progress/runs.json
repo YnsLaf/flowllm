@@ -1,0 +1,14 @@
+{
+  "about": "Which self-test report belongs to which state of the code. The numbers are filled in by `python scripts/progress_charts.py collect` from ~/flowllm-results; nothing here is typed by hand except the labels.",
+  "machine": "MacBook Air, Apple M5, 16 GB, macOS 27.0.1, torch 2.15.0",
+  "settings": "flowllm selftest: greedy, 16 new tokens (8 for the flowllm-engine 7B rows), 3 repeats",
+  "valid_text": "transformer",
+  "runs": [
+    {"report": "mac-20261109-204001", "label": "PR #4", "note": "first Mac self-test"},
+    {"report": "mac-20261109-211353", "label": "PR #5", "note": "Metal sign fix, streamed layers dequantized"},
+    {"report": "mac-20261109-214609", "label": "PR #6", "note": "planner prices packed files, Metal decode"},
+    {"report": "mac-20261110-200336", "label": "PR #7", "note": "per-shape Metal gate"},
+    {"report": "mac-20261110-201619", "label": "PR #8", "note": "untied lm_head is loaded"},
+    {"report": "mac-20261110-204452", "label": "PR #10", "note": "GGUF on llama.cpp"}
+  ]
+}
