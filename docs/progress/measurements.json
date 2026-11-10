@@ -402,39 +402,81 @@
       }
     }
   ],
-  "big": {
-    "report": "mac-20261110-210309",
-    "label": "14B, PR #12",
-    "note": "flowllm selftest --big: one 8.99 GB GGUF on all three",
-    "started": "2026-11-10T20:03:09.025333+00:00",
-    "rows": {
-      "bench 14b-llamacpp": {
-        "status": "ok",
-        "tokens_per_second": 13.757876235586474,
-        "tokens_per_second_std": 0.1439172846815003,
-        "ttft_seconds": 0.362049,
-        "peak_rss_bytes": 9228337152.0,
-        "correct_text": true,
-        "text": "A transformer layer processes input sequences by applying self-attention mechanisms to capture dependencies between"
-      },
-      "compare llama.cpp-14b": {
-        "status": "ok",
-        "tokens_per_second": 13.88,
-        "tokens_per_second_std": null,
-        "ttft_seconds": 0.34241000000000005,
-        "peak_rss_bytes": null,
-        "correct_text": true,
-        "text": "A transformer layer processes input sequences by applying self-attention mechanisms to capture dependencies between"
-      },
-      "compare ollama-14b": {
-        "status": "ok",
-        "tokens_per_second": 14.294060996331787,
-        "tokens_per_second_std": null,
-        "ttft_seconds": 0.399972,
-        "peak_rss_bytes": null,
-        "correct_text": true,
-        "text": "A transformer layer processes input data using self-attention mechanisms to weigh the importance of"
+  "comparisons": [
+    {
+      "reports": [
+        "mac-20261110-210309"
+      ],
+      "label": "14B, PR #12",
+      "note": "flowllm selftest --big: one 8.99 GB GGUF on all three",
+      "size": "14b",
+      "rows": {
+        "bench 14b-llamacpp": {
+          "status": "ok",
+          "tokens_per_second": 13.757876235586474,
+          "tokens_per_second_std": 0.1439172846815003,
+          "ttft_seconds": 0.362049,
+          "peak_rss_bytes": 9228337152.0,
+          "correct_text": true,
+          "text": "A transformer layer processes input sequences by applying self-attention mechanisms to capture dependencies between"
+        },
+        "compare llama.cpp-14b": {
+          "status": "ok",
+          "tokens_per_second": 13.88,
+          "tokens_per_second_std": null,
+          "ttft_seconds": 0.34241000000000005,
+          "peak_rss_bytes": null,
+          "correct_text": true,
+          "text": "A transformer layer processes input sequences by applying self-attention mechanisms to capture dependencies between"
+        },
+        "compare ollama-14b": {
+          "status": "ok",
+          "tokens_per_second": 14.294060996331787,
+          "tokens_per_second_std": null,
+          "ttft_seconds": 0.399972,
+          "peak_rss_bytes": null,
+          "correct_text": true,
+          "text": "A transformer layer processes input data using self-attention mechanisms to weigh the importance of"
+        }
+      }
+    },
+    {
+      "reports": [
+        "mac-20261110-211533",
+        "mac-20261110-215949"
+      ],
+      "label": "32B, PR #13",
+      "note": "llama.cpp and Ollama from the first --big 32b run; flowllm streaming from the second",
+      "size": "32b",
+      "rows": {
+        "bench 32b-llamacpp": {
+          "status": "ok",
+          "tokens_per_second": 0.18069414780239304,
+          "tokens_per_second_std": 0.02535678177129538,
+          "ttft_seconds": 9.352745666666667,
+          "peak_rss_bytes": 9375793152.0,
+          "correct_text": true,
+          "text": "A transformer layer processes input data by attending"
+        },
+        "compare llama.cpp-32b": {
+          "status": "ok",
+          "tokens_per_second": 0.04,
+          "tokens_per_second_std": null,
+          "ttft_seconds": 34.0078,
+          "peak_rss_bytes": null,
+          "correct_text": true,
+          "text": "A transformer layer processes input data by attending"
+        },
+        "compare ollama-32b": {
+          "status": "ok",
+          "tokens_per_second": 0.04659174729232643,
+          "tokens_per_second_std": null,
+          "ttft_seconds": 29.184661,
+          "peak_rss_bytes": null,
+          "correct_text": true,
+          "text": "A transformer layer processes input data by attending"
+        }
       }
     }
-  }
+  ]
 }

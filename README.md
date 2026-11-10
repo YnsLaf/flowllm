@@ -122,6 +122,8 @@ flowllm chat ollama:qwen2.5:7b
 
 A GGUF file runs on llama.cpp's kernels (Metal on a Mac) instead of the flowllm engine. It can be a `.gguf` path, a GGUF in the Hugging Face cache, or a model you already pulled with Ollama (`ollama:NAME:TAG`), which is used in place without a copy. flowllm chooses mmap, mlock, and how many blocks go on the GPU from the same memory budget as its own planner. The web page lists these files next to the prepared models. The plan and what was measured are in [`docs/llamacpp-backend.md`](docs/llamacpp-backend.md).
 
+A GGUF larger than about three quarters of RAM is streamed: the blocks run on the CPU from the mapped file, and flowllm reads the file ahead of the compute in large requests. On a 16 GB MacBook Air M5, Qwen2.5-32B Q4_K_M (19.85 GB) ran at 0.181 ± 0.025 tok/s this way, against 0.040 for `llama-bench` and 0.047 for Ollama on the same file. Details and the runs that did not work are in the same document, and the charts are on the [progress page](docs/progress.md).
+
 ## How it decides what to load
 
 1. **Hardware.** CUDA, then MPS, then CPU. On Apple Silicon the memory is one pool, and the pin budget stays on the device. A second CPU copy of the same bytes is not staged. Compute there defaults to bfloat16 (float32 if the GPU build cannot do bfloat16). float16 on MPS overflows on deeper models and comes back as NaN logits. On CUDA, VRAM and system RAM are separate budgets. If logits are ever non-finite, generation stops with the device and dtype instead of a raw sampling error.
