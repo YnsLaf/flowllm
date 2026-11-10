@@ -130,3 +130,17 @@ def test_download_bar_stays_hidden_until_a_download(monkeypatch):
     bar.idle()
     assert bar.download_active is False
     assert bar.dl is None
+
+
+def test_llama_bench_rows_split_prompt_and_generation():
+    from flowllm.selftest import parse_llama_bench
+
+    text = """build: 12110
+[
+  {"n_prompt": 16, "n_gen": 0, "avg_ts": 400.0, "stddev_ts": 3.0},
+  {"n_prompt": 0, "n_gen": 16, "avg_ts": 25.0, "stddev_ts": 0.5}
+]"""
+    tok_s, ttft = parse_llama_bench(text, 16)
+    assert tok_s == 25.0
+    assert abs(ttft - 0.04) < 1e-9
+    assert parse_llama_bench("Loading model... |-\\|/", 16) == (None, None)
