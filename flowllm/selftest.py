@@ -788,13 +788,25 @@ def _compare(job: Job) -> dict:
     if not model:
         return {"status": "failed", "reason": f"could not download {repo}/{filename} ({size})"}
     started = time.perf_counter()
-    text = _capture(
-        [binary, "-m", model, "-p", PROMPT, "-n", str(job.tokens), "--no-display-prompt"],
-        timeout=600,
-    )
+    # llama-cli opens an interactive chat on current builds and never prints
+    # the timing lines. llama-completion is the one-shot tool that does.
+    # -no-cnv keeps it from waiting for chat input. The answer is on stdout
+    # and the load log plus timings on stderr, so they are read apart.
+    oneshot = shutil.which("llama-completion") or binary
+    command = [
+        oneshot, "-m", model, "-p", PROMPT, "-n", str(job.tokens),
+        "--no-display-prompt", "--temp", "0", "-no-cnv",
+    ]
+    answer, log = _capture_split(command, timeout=600)
     elapsed = time.perf_counter() - started
+    text = answer.strip() or None
     clean = _strip_ansi(text or "")
-    tok_s, ttft = parse_llama_timings(clean)
+    tok_s, ttft = parse_llama_timings(_strip_ansi(log))
+    bench = shutil.which("llama-bench")
+    if bench:
+        measured = _llama_bench(bench, model, job.tokens)
+        tok_s = measured[0] if measured[0] is not None else tok_s
+        ttft = measured[1] if measured[1] is not None else ttft
     return {
         "status": "ok" if text else "failed",
         "seconds": elapsed,
@@ -888,6 +900,41 @@ def parse_llama_timings(text: str) -> tuple[float | None, float | None]:
     prompt = re.search(r"prompt eval time =\s+([\d.]+)\s+ms", text or "")
     if prompt:
         ttft = float(prompt.group(1)) / 1000.0
+    return tok_s, ttft
+
+
+def _llama_bench(binary: str, model: str, tokens: int) -> tuple[float | None, float | None]:
+    prompt_tokens = 16
+    raw = _capture(
+        [binary, "-m", model, "-p", str(prompt_tokens), "-n", str(tokens), "-r", "3", "-o", "json"],
+        timeout=900,
+    )
+    return parse_llama_bench(raw or "", prompt_tokens)
+
+
+def parse_llama_bench(text: str, prompt_tokens: int) -> tuple[float | None, float | None]:
+    """tok/s from the generation row, TTFT as prompt tokens / prompt tok/s.
+
+    llama-bench prints one JSON row per test: ``n_prompt > 0`` is prompt
+    processing, ``n_gen > 0`` is generation. ``avg_ts`` is tokens per second.
+    """
+    start = (text or "").find("[")
+    if start < 0:
+        return None, None
+    try:
+        rows = json.loads(text[start:])
+    except json.JSONDecodeError:
+        return None, None
+    tok_s = None
+    ttft = None
+    for row in rows if isinstance(rows, list) else []:
+        rate = row.get("avg_ts")
+        if not isinstance(rate, (int, float)) or rate <= 0:
+            continue
+        if row.get("n_gen", 0) > 0 and row.get("n_prompt", 0) == 0:
+            tok_s = float(rate)
+        elif row.get("n_prompt", 0) > 0 and row.get("n_gen", 0) == 0:
+            ttft = float(row.get("n_prompt") or prompt_tokens) / float(rate)
     return tok_s, ttft
 
 
@@ -1055,6 +1102,17 @@ def _capture(cmd: list[str], timeout: float = 3) -> str | None:
         return None
     text = "\n".join(part for part in (completed.stdout, completed.stderr) if part).strip()
     return text or None
+
+
+def _capture_split(cmd: list[str], timeout: float = 3) -> tuple[str, str]:
+    """stdout and stderr apart. Stdin is closed so nothing waits for a reply."""
+    try:
+        completed = subprocess.run(
+            cmd, check=False, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return "", ""
+    return completed.stdout or "", completed.stderr or ""
 
 
 def _parse_swap_used(text: str | None) -> int | None:
