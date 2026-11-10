@@ -1,22 +1,127 @@
-"""One loaded model for the chat tab."""
+"""One loaded model for the chat tab, on either engine.
+
+A prepared directory runs on the torch engine. A GGUF file (a ``.gguf``, a
+Hugging Face GGUF, or an Ollama blob) runs on llama.cpp. Both are wrapped
+in the same three calls, so the server does not care which one it has.
+"""
 
 from __future__ import annotations
 
 import gc
 import threading
 import time
-from typing import Iterator
+from pathlib import Path
+from typing import Iterator, Protocol
+
+
+class ChatEngine(Protocol):
+    def stream(self, messages: list[dict], max_new_tokens: int, temperature: float, top_p: float) -> Iterator[str]: ...
+
+    def info(self) -> dict: ...
+
+    def count_tokens(self, text: str) -> int: ...
+
+    def close(self) -> None: ...
+
+
+class TorchChat:
+    """A ``flowllm prepare`` directory on the safetensors engine."""
+
+    def __init__(self, path: str, on_step=None, settings=None):
+        from ..engine import FlowLLM
+
+        kwargs = settings.engine_kwargs() if settings is not None else {}
+        self.engine = FlowLLM(path, on_step=on_step, **kwargs)
+
+    def stream(self, messages, max_new_tokens, temperature, top_p):
+        ids = self.engine.encode("", messages=messages)
+        yield from self.engine.generate(
+            input_ids=ids,
+            max_new_tokens=max_new_tokens,
+            temperature=temperature,
+            top_p=top_p,
+            stream=True,
+        )
+
+    def info(self) -> dict:
+        counts = self.engine.plan.counts()
+        return {
+            "backend": "flowllm",
+            "device": str(self.engine.device),
+            "dtype": str(self.engine.dtype).replace("torch.", ""),
+            "in_memory": counts.get("vram", 0) + counts.get("ram", 0),
+            "on_disk": counts.get("disk", 0),
+        }
+
+    def count_tokens(self, text: str) -> int:
+        tokenizer = self.engine.tokenizer
+        return len(tokenizer(text, add_special_tokens=False).input_ids) if tokenizer is not None else 0
+
+    def close(self) -> None:
+        self.engine.close()
+
+
+class GgufChat:
+    """A GGUF file on llama.cpp's Metal or CUDA kernels."""
+
+    def __init__(self, path: str, on_step=None, settings=None):
+        from ..backends.llamacpp import LlamaCppSession
+        from .settings import parse_size
+
+        if on_step:
+            on_step(0, 1, "mapping the GGUF")
+        n_gpu = None
+        if settings is not None and str(settings.gpu_layers).strip() not in ("", "auto"):
+            n_gpu = int(settings.gpu_layers)
+        self.session = LlamaCppSession(
+            Path(path),
+            n_ctx=settings.context_length if settings is not None else 4096,
+            max_ram=parse_size(settings.max_ram) if settings is not None else None,
+            n_gpu_layers=n_gpu,
+        )
+
+    def stream(self, messages, max_new_tokens, temperature, top_p):
+        yield from self.session.chat(messages, max_new_tokens, temperature, top_p)
+
+    def info(self) -> dict:
+        plan = self.session.plan
+        layers = plan.get("n_layers") or 0
+        on_gpu = layers if plan["n_gpu_layers"] < 0 else min(layers, plan["n_gpu_layers"])
+        tok_s, _ttft = self.session.perf()
+        return {
+            "backend": "llama.cpp",
+            "device": "gpu" if plan.get("gpu") else "cpu",
+            "dtype": "gguf",
+            "in_memory": on_gpu,
+            "on_disk": max(0, layers - on_gpu),
+            "plan": plan.get("resident"),
+            "engine_tokens_per_second": tok_s,
+        }
+
+    def count_tokens(self, text: str) -> int:
+        return self.session.count_tokens(text)
+
+    def close(self) -> None:
+        self.session.close()
+
+
+def open_engine(path: str, on_step=None, settings=None) -> ChatEngine:
+    from ..backends.gguf_files import is_gguf
+
+    if Path(path).is_file() and is_gguf(path):
+        return GgufChat(path, on_step=on_step, settings=settings)
+    return TorchChat(path, on_step=on_step, settings=settings)
 
 
 class ChatSession:
     """Holds at most one engine. Loading runs on a thread; replies stream."""
 
     def __init__(self, factory=None):
-        # ``factory(path, **kwargs)`` builds the engine. Tests pass a fake.
-        self._factory = factory
+        # ``factory(path, on_step=..., settings=...)`` returns a ChatEngine. Tests pass a fake.
+        self._factory = factory or open_engine
         self._lock = threading.Lock()
         self._generating = threading.Lock()
-        self.engine = None
+        self.engine: ChatEngine | None = None
         self.model_path: str | None = None
         self.state = "empty"  # empty | loading | ready | error
         self.error = ""
@@ -33,13 +138,10 @@ class ChatSession:
         }
         engine = self.engine
         if engine is not None and self.state == "ready":
-            counts = engine.plan.counts()
-            info["placement"] = counts
-            info["device"] = str(engine.device)
-            info["dtype"] = str(engine.dtype).replace("torch.", "")
+            info.update(engine.info())
         return info
 
-    def load(self, path: str, options: dict) -> None:
+    def load(self, path: str, settings) -> None:
         with self._lock:
             if self.state == "loading":
                 raise RuntimeError("a model is already loading")
@@ -48,15 +150,15 @@ class ChatSession:
             self.state = "loading"
             self.error = ""
             self.progress = "starting"
-        threading.Thread(target=self._load, args=(path, options), daemon=True, name="flowllm-chat-load").start()
+            self.last_stats = {}
+        threading.Thread(target=self._load, args=(path, settings), daemon=True, name="flowllm-chat-load").start()
 
-    def _load(self, path: str, options: dict) -> None:
+    def _load(self, path: str, settings) -> None:
         def on_step(index, total, name):
             self.progress = f"{index}/{total} {name}"
 
         try:
-            factory = self._factory or _default_factory
-            engine = factory(path, on_step=on_step, **options)
+            engine = self._factory(path, on_step=on_step, settings=settings)
         except Exception as exc:  # shown on the page, not raised into the server
             with self._lock:
                 if self.model_path == path:
@@ -95,17 +197,10 @@ class ChatSession:
         if not self._generating.acquire(blocking=False):
             raise RuntimeError("still answering the previous message")
         try:
-            ids = engine.encode("", messages=messages)
             started = time.perf_counter()
             first = None
             parts: list[str] = []
-            for piece in engine.generate(
-                input_ids=ids,
-                max_new_tokens=max_new_tokens,
-                temperature=temperature,
-                top_p=top_p,
-                stream=True,
-            ):
+            for piece in engine.stream(messages, max_new_tokens, temperature, top_p):
                 if first is None:
                     first = time.perf_counter()
                 parts.append(piece)
@@ -116,26 +211,21 @@ class ChatSession:
             self._generating.release()
 
 
-def _stats(engine, text: str, started: float, first: float | None, finished: float) -> dict:
-    tokens = 0
-    tokenizer = getattr(engine, "tokenizer", None)
-    if tokenizer is not None and text:
-        tokens = len(tokenizer(text, add_special_tokens=False).input_ids)
+def _stats(engine: ChatEngine, text: str, started: float, first: float | None, finished: float) -> dict:
+    tokens = engine.count_tokens(text) if text else 0
     decode = finished - (first or started)
+    measured = engine.info().get("engine_tokens_per_second")
     return {
         "tokens": tokens,
         "seconds": round(finished - started, 3),
         "ttft_seconds": round((first or finished) - started, 3),
-        # Streamed text is re-tokenized, so this is close to, not exactly, the
-        # engine's own count. The benchmark tab has the measured numbers.
-        "tokens_per_second": round((tokens - 1) / decode, 2) if tokens > 1 and decode > 0 else None,
+        # llama.cpp reports its own decode rate. The torch engine's streamed
+        # text is re-tokenized, so that rate is close to, not exactly, its own.
+        "tokens_per_second": round(measured, 2) if measured else (
+            round((tokens - 1) / decode, 2) if tokens > 1 and decode > 0 else None
+        ),
+        "exact": bool(measured),
     }
-
-
-def _default_factory(path: str, **kwargs):
-    from ..engine import FlowLLM
-
-    return FlowLLM(path, **kwargs)
 
 
 def _empty_device_cache() -> None:

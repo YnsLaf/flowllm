@@ -55,7 +55,7 @@ def main(argv: list[str] | None = None) -> int:
     warnings.filterwarnings("ignore", message=".*generation flags are not valid.*")
     os.environ.setdefault("TRANSFORMERS_VERBOSITY", "error")
     parser = argparse.ArgumentParser()
-    parser.add_argument("--backend", required=True, choices=("transformers", "flowllm", "airllm"))
+    parser.add_argument("--backend", required=True, choices=("transformers", "flowllm", "airllm", "llamacpp"))
     parser.add_argument("--model", required=True)
     parser.add_argument("--prompt", required=True)
     parser.add_argument("--tokens", type=int, required=True)
@@ -76,6 +76,8 @@ def main(argv: list[str] | None = None) -> int:
             result = run_transformers(args)
         elif args.backend == "flowllm":
             result = run_flowllm(args)
+        elif args.backend == "llamacpp":
+            result = run_llamacpp(args)
         else:
             result = run_airllm(args)
         result["status"] = "ok"
@@ -156,6 +158,37 @@ def run_flowllm(args) -> dict:
             key: float(value) / max(generated.new_tokens, 1)
             for key, value in engine.stats.profile_s.items()
         },
+    }
+
+
+def run_llamacpp(args) -> dict:
+    """A GGUF on llama.cpp. tok/s and TTFT are llama.cpp's own counters."""
+    from .backends.llamacpp import LlamaCppSession
+
+    max_ram = int(args.max_ram) if args.max_ram else None
+    session = LlamaCppSession(Path(args.model), n_ctx=2048, max_ram=max_ram)
+    try:
+        # The first call compiles the Metal pipelines. The timed call is the next one.
+        session.generate(args.prompt, max_new_tokens=4, temperature=0.0)
+        result = session.generate(args.prompt, max_new_tokens=args.tokens, temperature=0.0)
+    finally:
+        session.close()
+    plan = result["plan"]
+    layers = plan.get("n_layers") or 0
+    on_gpu = layers if plan["n_gpu_layers"] < 0 else min(layers, int(plan["n_gpu_layers"]))
+    return {
+        "tokens_per_second": result["tokens_per_second"],
+        "ttft_seconds": result["ttft_seconds"],
+        "seconds": result["seconds"],
+        "new_tokens": result["new_tokens"],
+        "text": result["text"],
+        "peak_rss_bytes": _peak_rss(),
+        "dtype": "gguf",
+        "quant": "gguf",
+        "pinned": {"vram": on_gpu, "ram": 0, "disk": max(0, layers - on_gpu)},
+        "pin_budget_bytes": int(plan.get("pin_budget") or 0),
+        "weight_bytes": int(plan.get("file_bytes") or 0),
+        "llamacpp_plan": plan,
     }
 
 

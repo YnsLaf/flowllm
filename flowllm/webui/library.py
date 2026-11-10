@@ -76,7 +76,8 @@ def scan_downloads(hub: Path | None = None) -> list[ModelEntry]:
     for repo_dir in sorted(hub.glob("models--*")):
         snapshots = sorted((repo_dir / "snapshots").glob("*"), key=lambda p: p.stat().st_mtime)
         snapshot = next((s for s in reversed(snapshots) if (s / "config.json").is_file()), None)
-        if snapshot is None:
+        # Speech and vision checkpoints share the cache; prepare only splits text LMs.
+        if snapshot is None or not _causal_lm(snapshot / "config.json"):
             continue
         repo = repo_dir.name[len("models--"):].replace("--", "/")
         found.append(
@@ -214,6 +215,14 @@ def _repo_name(source: str) -> str:
     if match:
         return f"{match.group(1)}/{match.group(2)}"
     return source
+
+
+def _causal_lm(config: Path) -> bool:
+    try:
+        payload = json.loads(config.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return False
+    return any(str(name).endswith("ForCausalLM") for name in payload.get("architectures") or [])
 
 
 def _model_type(config: Path) -> str:
