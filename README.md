@@ -11,6 +11,18 @@
 <p align="center">
   <img alt="Python 3.10+" src="https://img.shields.io/badge/python-3.10%2B-3776AB">
   <img alt="CUDA, MPS, CPU" src="https://img.shields.io/badge/device-CUDA%20%7C%20MPS%20%7C%20CPU-1F6F78">
+  <a href="docs/progress.md"><img alt="Progress: every measured run" src="https://img.shields.io/badge/progress-every%20measured%20run-2A78D6"></a>
+</p>
+
+<p align="center">
+  <a href="docs/progress.md">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="assets/progress/progress_7b_dark.png">
+      <img src="assets/progress/progress_7b_light.png" alt="Qwen2.5-7B tokens per second for each flowllm version on a 16 GB MacBook Air. Click for the full history and the comparison with Ollama, llama.cpp, and AirLLM." width="760">
+    </picture>
+  </a>
+  <br>
+  <sub><a href="docs/progress.md">Click the chart for the full history and the comparison with Ollama, llama.cpp, and AirLLM.</a></sub>
 </p>
 
 FlowLLM is a pip-installable runtime for ordinary hardware: an NVIDIA GPU, an Apple Silicon Mac, or a CPU with no accelerator at all. It prepares a model once into per-layer safetensors, plans what fits in free memory, and lets Hugging Face `transformers` own the forward pass and the KV cache.
