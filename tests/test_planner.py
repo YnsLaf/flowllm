@@ -51,9 +51,12 @@ def _mps(free_gb: float) -> Hardware:
     )
 
 
-def test_unified_memory_keeps_the_pool_on_device():
+def test_unified_memory_keeps_the_pool_on_device(monkeypatch):
     from flowllm.planner import unified_pin_budget
 
+    # vm_stat reads this machine's inactive pages, which would make the
+    # expected budget depend on whatever else is running.
+    monkeypatch.setattr("flowllm.planner.reclaimable_bytes", lambda: 0)
     hardware = _mps(10)
     vram, ram = budgets_for(hardware, None, None)
     assert ram == 0
