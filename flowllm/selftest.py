@@ -14,6 +14,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -33,6 +34,9 @@ PROMPT = "Explain what a transformer layer does in two short sentences."
 _LOG: dict = {"path": None, "out": None, "download": None, "shard": None}
 SMALL = "Qwen/Qwen2.5-0.5B-Instruct"
 LARGE = "Qwen/Qwen2.5-7B-Instruct"
+# Larger than the pin budget on a 16 GB Mac. Only the GGUF is used: a
+# float16 prepare of 14B would download about 28 GB and hold it in RAM.
+HUGE = "Qwen/Qwen2.5-14B-Instruct"
 # Download plus prepared copies. These are sizes, not measured runtimes.
 QUICK_DISK = 4 * 1024**3
 FULL_DISK = 30 * 1024**3
@@ -48,6 +52,17 @@ class Job:
     airllm: bool = False
     external: str | None = None
     pull: str | None = None
+
+
+def build_big_jobs(tokens: int, compare: bool, gguf: bool) -> list[Job]:
+    """The larger-than-RAM rows: one 14B GGUF through flowllm, llama.cpp, and Ollama."""
+    jobs = []
+    if gguf:
+        jobs.append(Job("14b-llamacpp", HUGE, None, min(tokens, 16), external=GGUF_ENGINE))
+    if compare:
+        jobs.append(Job("llama.cpp-14b", HUGE, None, min(tokens, 16), external="llama"))
+        jobs.append(Job("ollama-14b", HUGE, None, min(tokens, 16), external="ollama"))
+    return jobs
 
 
 def build_jobs(quick: bool, airllm: bool, tokens: int, compare: bool = False, gguf: bool = False) -> list[Job]:
@@ -205,6 +220,7 @@ def disk_report(path: Path, quick: bool) -> dict:
 def run_suite(
     *,
     quick: bool = False,
+    big: bool = False,
     airllm: bool = False,
     compare: bool | None = None,
     repeats: int = 3,
@@ -248,7 +264,10 @@ def run_suite(
     if jobs is None:
         from .backends.llamacpp import available as llamacpp_available
 
-        jobs = build_jobs(quick, airllm, tokens, compare, gguf=llamacpp_available())
+        if big:
+            jobs = build_big_jobs(tokens, compare, gguf=llamacpp_available())
+        else:
+            jobs = build_jobs(quick, airllm, tokens, compare, gguf=llamacpp_available())
     report_tools = tools
     steps: list[dict] = []
 
@@ -260,6 +279,7 @@ def run_suite(
     report = {
         "started": started.isoformat(),
         "quick": quick,
+        "big": big,
         "airllm": airllm,
         "repeats": repeats,
         "tokens": tokens,
@@ -269,7 +289,12 @@ def run_suite(
     try:
         report["compare"] = compare
         report["tools"] = tools
-        _print_plan(out, jobs, quick, repeats, tools, compare)
+        if big:
+            out.print(f"[{ACCENT}]plan[/]  larger than RAM: Qwen2.5-14B Q4_K_M on flowllm (llama.cpp), llama.cpp, Ollama")
+            out.print(f"[dim]{', '.join(job.name for job in jobs)}. {repeats} repeats, greedy. "
+                      "The 8.99 GB GGUF is downloaded once if it is missing. Close large apps first.[/dim]")
+        else:
+            _print_plan(out, jobs, quick, repeats, tools, compare)
         report["environment"] = (env_fn or collect_environment)()
         (folder / "environment.json").write_text(json.dumps(report["environment"], indent=2) + "\n", encoding="utf-8")
         _print_environment(out, report["environment"])
@@ -762,12 +787,17 @@ def _default_quality(reference: Path, candidate: Path, prompt: str, low_memory: 
 # llama-cli can load the first shard, but only if both files are present.
 # bartowski publishes one file, which is what we download.
 _GGUF = {
+    "14b": ("bartowski/Qwen2.5-14B-Instruct-GGUF", "Qwen2.5-14B-Instruct-Q4_K_M.gguf", "8.99 GB"),
     "0.5b": ("bartowski/Qwen2.5-0.5B-Instruct-GGUF", "Qwen2.5-0.5B-Instruct-Q4_K_M.gguf", "about 0.4 GB"),
     "7b": ("bartowski/Qwen2.5-7B-Instruct-GGUF", "Qwen2.5-7B-Instruct-Q4_K_M.gguf", "about 4.7 GB"),
 }
 GGUF_ENGINE = "flowllm-llamacpp"
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
-_OLLAMA = {"0.5b": ("qwen2.5:0.5b", "about 0.4 GB"), "7b": ("qwen2.5:7b", "about 4.7 GB")}
+_OLLAMA = {
+    "0.5b": ("qwen2.5:0.5b", "about 0.4 GB"),
+    "7b": ("qwen2.5:7b", "about 4.7 GB"),
+    "14b": ("qwen2.5:14b", "about 9 GB"),
+}
 
 
 def external_tools() -> dict[str, str | None]:
@@ -783,13 +813,15 @@ def _compare(job: Job) -> dict:
         binary = shutil.which("ollama")
         if not binary:
             return {"status": "skipped", "reason": "ollama is not on PATH"}
-        tag, size = _OLLAMA["7b" if "7b" in job.name or job.model_id.endswith("7B-Instruct") else "0.5b"]
+        tag, size = _OLLAMA[_kind(job)]
         if job.pull:
-            tag, size = job.pull, _OLLAMA["7b" if job.pull.endswith("7b") else "0.5b"][1]
+            tag = job.pull
         listed = _capture([binary, "list"], timeout=30) or ""
-        if tag not in listed:
-            return _pull_and_run_ollama(binary, tag, size, job.tokens)
-        return _run_ollama(binary, tag, job.tokens)
+        if tag in listed:
+            return _run_ollama(binary, tag, job.tokens)
+        if _kind(job) == "14b":
+            return _ollama_from_gguf(binary, job)
+        return _pull_and_run_ollama(binary, tag, size, job.tokens)
     binary = shutil.which("llama-cli") or shutil.which("llama-completion")
     if not binary:
         return {"status": "skipped", "reason": "llama-cli is not on PATH"}
@@ -832,6 +864,35 @@ def _compare(job: Job) -> dict:
     }
 
 
+def _kind(job: Job) -> str:
+    return {HUGE: "14b", LARGE: "7b"}.get(job.model_id, "0.5b")
+
+
+def _ollama_from_gguf(binary: str, job: Job) -> dict:
+    """Time Ollama on the same 14B file, without a second 9 GB download.
+
+    ``ollama create`` copies the GGUF into Ollama's store under a temporary
+    tag. The tag is removed afterwards, so the copy does not stay on disk.
+    """
+    model, reason = gguf_for(job)
+    if not model:
+        return {"status": "failed", "reason": reason}
+    tag = "flowllm-selftest-14b"
+    with tempfile.TemporaryDirectory() as scratch:
+        modelfile = Path(scratch) / "Modelfile"
+        modelfile.write_text(f"FROM {model}\n", encoding="utf-8")
+        created = _capture([binary, "create", tag, "-f", str(modelfile)], timeout=1800)
+    if created is None:
+        return {"status": "failed", "reason": f"ollama create from {model} failed"}
+    try:
+        result = _run_ollama(binary, tag, job.tokens)
+    finally:
+        _capture([binary, "rm", tag], timeout=120)
+    result["model"] = model
+    result["note"] = "Ollama ran the same GGUF through a temporary tag, removed afterwards."
+    return result
+
+
 def gguf_for(job: Job) -> tuple[str | None, str]:
     """The Q4_K_M GGUF both llama.cpp rows use, and why there is none.
 
@@ -841,9 +902,9 @@ def gguf_for(job: Job) -> tuple[str | None, str]:
     """
     from .backends.gguf_files import resolve
 
-    kind = "7b" if "7b" in job.name or job.model_id.endswith("7B-Instruct") else "0.5b"
+    kind = _kind(job)
     override = os.environ.get("FLOWLLM_LLAMA_GGUF")
-    if override:
+    if override and kind != "14b":
         return override, ""
     pulled = resolve(f"ollama:{_OLLAMA[kind][0]}")
     if pulled is not None:

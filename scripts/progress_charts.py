@@ -56,31 +56,35 @@ HALF_B = [
 def collect(results: Path) -> None:
     spec = json.loads(RUNS.read_text(encoding="utf-8"))
     marker = spec["valid_text"].lower()
-    runs = []
-    for entry in spec["runs"]:
-        report = json.loads((results / entry["report"] / "results.json").read_text(encoding="utf-8"))
-        rows = {}
-        for step in report.get("steps") or []:
-            name = str(step.get("name") or "")
-            if not name.startswith(("bench ", "compare ")):
-                continue
-            bench = step.get("bench") or {}
-            text = str(bench.get("text") or "")
-            rows[name] = {
-                "status": step.get("status"),
-                "tokens_per_second": bench.get("tokens_per_second"),
-                "tokens_per_second_std": bench.get("tokens_per_second_std"),
-                "ttft_seconds": bench.get("ttft_seconds"),
-                # Every benchmark prompt asks what a transformer layer does.
-                # "!!!!!!!!" or random tokens is a broken run, not a slow one.
-                "correct_text": step.get("status") == "ok" and marker in text.lower(),
-                "text": text.strip()[:120],
-            }
-        runs.append({**entry, "started": report.get("started"), "rows": rows})
     payload = {key: spec[key] for key in ("machine", "settings")}
-    payload["runs"] = runs
+    payload["runs"] = [_read_run(results, entry, marker) for entry in spec["runs"]]
+    if spec.get("big"):
+        payload["big"] = _read_run(results, spec["big"], marker)
     MEASURED.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-    print(f"wrote {MEASURED.relative_to(ROOT)} ({len(runs)} runs)")
+    print(f"wrote {MEASURED.relative_to(ROOT)} ({len(payload['runs'])} runs)")
+
+
+def _read_run(results: Path, entry: dict, marker: str) -> dict:
+    report = json.loads((results / entry["report"] / "results.json").read_text(encoding="utf-8"))
+    rows = {}
+    for step in report.get("steps") or []:
+        name = str(step.get("name") or "")
+        if not name.startswith(("bench ", "compare ")):
+            continue
+        bench = step.get("bench") or {}
+        text = str(bench.get("text") or "")
+        rows[name] = {
+            "status": step.get("status"),
+            "tokens_per_second": bench.get("tokens_per_second"),
+            "tokens_per_second_std": bench.get("tokens_per_second_std"),
+            "ttft_seconds": bench.get("ttft_seconds"),
+            "peak_rss_bytes": bench.get("peak_rss_bytes"),
+            # Every benchmark prompt asks what a transformer layer does.
+            # "!!!!!!!!" or random tokens is a broken run, not a slow one.
+            "correct_text": step.get("status") == "ok" and marker in text.lower(),
+            "text": text.strip()[:120],
+        }
+    return {**entry, "started": report.get("started"), "rows": rows}
 
 
 # -- draw ---------------------------------------------------------------------
@@ -96,6 +100,8 @@ def draw() -> None:
         _progress_05b(data, theme, OUT / f"progress_05b_{mode}.png")
         _versus_7b(data, theme, OUT / f"versus_7b_{mode}.png")
         _versus_cpu(cpu, theme, OUT / f"versus_cpu_{mode}.png")
+        if data.get("big"):
+            _versus_14b(data["big"], theme, OUT / f"versus_14b_{mode}.png")
     PAGE.write_text(_page(data, cpu), encoding="utf-8")
     print(f"wrote {PAGE.relative_to(ROOT)} and {len(list(OUT.glob('*.png')))} charts")
 
@@ -238,7 +244,8 @@ def _legend_groups(ax, theme) -> None:
     from matplotlib.patches import Patch
 
     handles = [Patch(color=theme["series"][0], label="flowllm"), Patch(color=theme["other"], label="other tools")]
-    legend = ax.legend(handles=handles, loc="lower right", frameon=False, fontsize=8.5)
+    # Outside the plot, so it never sits on top of a bar's value label.
+    legend = ax.legend(handles=handles, loc="center left", bbox_to_anchor=(1.01, 0.5), frameon=False, fontsize=8.5)
     for text in legend.get_texts():
         text.set_color(theme["text"])
 
@@ -259,6 +266,23 @@ def _versus_7b(data, theme, path: Path) -> None:
     _legend_groups(ax, theme)
     _title(ax, theme, "Qwen2.5-7B Q4_K_M on Apple M5, 16 GB",
            f"Same prompt, greedy, report {run['report']}. The model fits in memory, so llama.cpp sets the pace.")
+    fig.tight_layout()
+    fig.savefig(path, facecolor=theme["surface"])
+
+
+def _versus_14b(run, theme, path: Path) -> None:
+    entries = [
+        ("compare ollama-14b", "Ollama", False),
+        ("compare llama.cpp-14b", "llama.cpp (llama-bench)", False),
+        ("bench 14b-llamacpp", "flowllm on llama.cpp", True),
+    ]
+    rows = [(label, _plain(run, step), mine) for step, label, mine in entries]
+    rows = [row for row in rows if row[1] is not None]
+    fig, ax = _figure(theme, height=2.9)
+    _bars(ax, theme, [r[0] for r in rows], [r[1] for r in rows], [r[2] for r in rows], " tok/s", 1)
+    _legend_groups(ax, theme)
+    _title(ax, theme, "Qwen2.5-14B Q4_K_M (8.99 GB) on Apple M5, 16 GB",
+           f"One GGUF file for all three, greedy, report {run['report']}. About 9 GB was free, so it still fit.")
     fig.tight_layout()
     fig.savefig(path, facecolor=theme["surface"])
 
@@ -329,6 +353,30 @@ def _fmt(row: dict | None) -> str:
     return text
 
 
+def _big_section(data) -> list[str]:
+    run = data.get("big")
+    if not run:
+        return ["flowllm's own advantage is meant to show on models larger than RAM. That has not been measured yet.", ""]
+    rows = ["| backend | tok/s | time to first token |", "|---|---|---|"]
+    for step, label in (("bench 14b-llamacpp", "flowllm on llama.cpp"), ("compare llama.cpp-14b", "llama.cpp"),
+                        ("compare ollama-14b", "Ollama")):
+        row = run["rows"].get(step) or {}
+        ttft = row.get("ttft_seconds")
+        rows.append(f"| {label} | {_fmt(row)} | {'' if ttft is None else f'{ttft:.2f} s'} |")
+    return [
+        "### 14B, the first step towards larger than RAM",
+        "",
+        _picture("versus_14b", "Qwen2.5-14B on the M5: Ollama, llama.cpp, and flowllm on llama.cpp"),
+        "",
+        "The 14B file is 8.99 GB. About 9 GB of the 16 GB was free, so it still fit, and all three ran the same",
+        "Metal kernels at the same speed. This is not yet the case flowllm is built for. That is a model clearly",
+        "larger than free memory, such as a 32B (19.85 GB as Q4_K_M), which has not been measured.",
+        "",
+        *rows,
+        "",
+    ]
+
+
 def _page(data, cpu) -> str:
     steps = [
         ("bench 7b-int8", "7B int8"), ("bench 7b-int4", "7B int4"), ("bench 7b-llamacpp", "7B on llama.cpp"),
@@ -373,8 +421,8 @@ def _page(data, cpu) -> str:
         _picture("versus_7b", "Qwen2.5-7B on the M5: Ollama, llama.cpp, flowllm on llama.cpp, and the flowllm engine"),
         "",
         "For a model that fits in memory, llama.cpp does the math, so matching Ollama is the goal here.",
-        "flowllm's own advantage is meant to show on models larger than RAM. That has not been measured yet.",
         "",
+        *_big_section(data),
         _picture("versus_cpu", "Qwen2.5-0.5B on a CPU-only Xeon: flowllm against transformers and AirLLM"),
         "",
         f"CPU run: {cpu.get('hardware')}, Qwen2.5-0.5B-Instruct, {cpu.get('max_new_tokens')} new tokens,"

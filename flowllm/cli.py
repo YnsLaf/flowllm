@@ -152,6 +152,11 @@ def build_parser() -> _Parser:
         help="prepare, benchmark, and zip a report (the Mac suite)",
     )
     selftest.add_argument("--quick", action="store_true", help="skip Qwen2.5-7B")
+    selftest.add_argument(
+        "--big",
+        action="store_true",
+        help="only the larger-than-RAM rows: Qwen2.5-14B Q4_K_M (8.99 GB) on llama.cpp, flowllm, and Ollama",
+    )
     selftest.add_argument("--airllm", action="store_true", help="also time AirLLM when it imports")
     selftest.add_argument("--compare", action="store_true", help="time Ollama and llama.cpp even if you want to force it")
     selftest.add_argument("--no-compare", action="store_true", help="do not time Ollama or llama.cpp")
@@ -450,6 +455,7 @@ def cmd_selftest(args) -> int:
 
     report = run_suite(
         quick=args.quick,
+        big=args.big,
         airllm=args.airllm,
         compare=True if args.compare else False if args.no_compare else None,
         repeats=max(1, args.repeats),
