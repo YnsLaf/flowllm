@@ -58,10 +58,17 @@ def collect(results: Path) -> None:
     marker = spec["valid_text"].lower()
     payload = {key: spec[key] for key in ("machine", "settings")}
     payload["runs"] = [_read_run(results, entry, marker) for entry in spec["runs"]]
-    if spec.get("big"):
-        payload["big"] = _read_run(results, spec["big"], marker)
+    payload["comparisons"] = [_read_merged(results, entry, marker) for entry in spec.get("comparisons") or []]
     MEASURED.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
     print(f"wrote {MEASURED.relative_to(ROOT)} ({len(payload['runs'])} runs)")
+
+
+def _read_merged(results: Path, entry: dict, marker: str) -> dict:
+    """Rows from several reports, later reports winning, for one comparison chart."""
+    rows: dict = {}
+    for report in entry["reports"]:
+        rows.update(_read_run(results, {"report": report}, marker)["rows"])
+    return {**entry, "rows": rows}
 
 
 def _read_run(results: Path, entry: dict, marker: str) -> dict:
@@ -100,8 +107,8 @@ def draw() -> None:
         _progress_05b(data, theme, OUT / f"progress_05b_{mode}.png")
         _versus_7b(data, theme, OUT / f"versus_7b_{mode}.png")
         _versus_cpu(cpu, theme, OUT / f"versus_cpu_{mode}.png")
-        if data.get("big"):
-            _versus_14b(data["big"], theme, OUT / f"versus_14b_{mode}.png")
+        for comparison in data.get("comparisons") or []:
+            _versus_big(comparison, theme, OUT / f"versus_{comparison['size']}_{mode}.png")
     PAGE.write_text(_page(data, cpu), encoding="utf-8")
     print(f"wrote {PAGE.relative_to(ROOT)} and {len(list(OUT.glob('*.png')))} charts")
 
@@ -270,19 +277,29 @@ def _versus_7b(data, theme, path: Path) -> None:
     fig.savefig(path, facecolor=theme["surface"])
 
 
-def _versus_14b(run, theme, path: Path) -> None:
+_BIG_TITLES = {
+    "14b": ("Qwen2.5-14B Q4_K_M (8.99 GB) on Apple M5, 16 GB",
+            "One GGUF for all three, greedy. About 9 GB was free, so it still fit: same kernels, same speed."),
+    "32b": ("Qwen2.5-32B Q4_K_M (19.85 GB) on Apple M5, 16 GB: larger than RAM",
+            "One GGUF for all three, greedy, 8 tokens. flowllm streams the file ahead of llama.cpp's CPU compute."),
+}
+
+
+def _versus_big(run, theme, path: Path) -> None:
+    size = run["size"]
     entries = [
-        ("compare ollama-14b", "Ollama", False),
-        ("compare llama.cpp-14b", "llama.cpp (llama-bench)", False),
-        ("bench 14b-llamacpp", "flowllm on llama.cpp", True),
+        (f"compare ollama-{size}", "Ollama", False),
+        (f"compare llama.cpp-{size}", "llama.cpp (llama-bench)", False),
+        (f"bench {size}-llamacpp", "flowllm on llama.cpp", True),
     ]
     rows = [(label, _plain(run, step), mine) for step, label, mine in entries]
     rows = [row for row in rows if row[1] is not None]
+    digits = 3 if max(r[1] for r in rows) < 1 else 1
     fig, ax = _figure(theme, height=2.9)
-    _bars(ax, theme, [r[0] for r in rows], [r[1] for r in rows], [r[2] for r in rows], " tok/s", 1)
+    _bars(ax, theme, [r[0] for r in rows], [r[1] for r in rows], [r[2] for r in rows], " tok/s", digits)
     _legend_groups(ax, theme)
-    _title(ax, theme, "Qwen2.5-14B Q4_K_M (8.99 GB) on Apple M5, 16 GB",
-           f"One GGUF file for all three, greedy, report {run['report']}. About 9 GB was free, so it still fit.")
+    title, subtitle = _BIG_TITLES[size]
+    _title(ax, theme, title, subtitle)
     fig.tight_layout()
     fig.savefig(path, facecolor=theme["surface"])
 
@@ -354,27 +371,33 @@ def _fmt(row: dict | None) -> str:
 
 
 def _big_section(data) -> list[str]:
-    run = data.get("big")
-    if not run:
-        return ["flowllm's own advantage is meant to show on models larger than RAM. That has not been measured yet.", ""]
-    rows = ["| backend | tok/s | time to first token |", "|---|---|---|"]
-    for step, label in (("bench 14b-llamacpp", "flowllm on llama.cpp"), ("compare llama.cpp-14b", "llama.cpp"),
-                        ("compare ollama-14b", "Ollama")):
-        row = run["rows"].get(step) or {}
-        ttft = row.get("ttft_seconds")
-        rows.append(f"| {label} | {_fmt(row)} | {'' if ttft is None else f'{ttft:.2f} s'} |")
-    return [
-        "### 14B, the first step towards larger than RAM",
-        "",
-        _picture("versus_14b", "Qwen2.5-14B on the M5: Ollama, llama.cpp, and flowllm on llama.cpp"),
-        "",
+    lines: list[str] = []
+    for run in data.get("comparisons") or []:
+        size = run["size"]
+        table = ["| backend | tok/s | time to first token |", "|---|---|---|"]
+        for step, label in ((f"bench {size}-llamacpp", "flowllm on llama.cpp"), (f"compare llama.cpp-{size}", "llama.cpp"),
+                            (f"compare ollama-{size}", "Ollama")):
+            row = run["rows"].get(step) or {}
+            ttft = row.get("ttft_seconds")
+            table.append(f"| {label} | {_fmt(row)} | {'' if ttft is None else f'{ttft:.2f} s'} |")
+        lines += [f"### {size.upper()}", "", _picture(f"versus_{size}", _BIG_TITLES[size][0]), "", *_BIG_TEXT[size], "",
+                  f"Reports: {', '.join('`' + r + '`' for r in run['reports'])}.", "", *table, ""]
+    return lines
+
+
+_BIG_TEXT = {
+    "14b": [
         "The 14B file is 8.99 GB. About 9 GB of the 16 GB was free, so it still fit, and all three ran the same",
-        "Metal kernels at the same speed. This is not yet the case flowllm is built for. That is a model clearly",
-        "larger than free memory, such as a 32B (19.85 GB as Q4_K_M), which has not been measured.",
-        "",
-        *rows,
-        "",
-    ]
+        "Metal kernels at the same speed. This is not the case flowllm is built for.",
+    ],
+    "32b": [
+        "The 32B file is 19.85 GB, more than the whole 16 GB of RAM. llama.cpp and Ollama fault the file in on",
+        "demand, 16 KB at a time, which measured about 0.8 GB/s on an SSD that reads 7 GB/s sequentially.",
+        "flowllm runs the blocks on the CPU from file-backed pages and reads the file ahead of the compute in",
+        "32 MB requests. Memory pressure stayed normal for the whole flowllm run. Running all blocks on the GPU",
+        "instead ran macOS out of memory, so flowllm does not do that above Metal's working-set limit.",
+    ],
+}
 
 
 def _page(data, cpu) -> str:

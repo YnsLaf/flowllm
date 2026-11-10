@@ -35,9 +35,23 @@
       "note": "GGUF on llama.cpp"
     }
   ],
-  "big": {
-    "report": "mac-20261110-210309",
-    "label": "14B, PR #12",
-    "note": "flowllm selftest --big: one 8.99 GB GGUF on all three"
-  }
+  "comparisons": [
+    {
+      "reports": [
+        "mac-20261110-210309"
+      ],
+      "label": "14B, PR #12",
+      "note": "flowllm selftest --big: one 8.99 GB GGUF on all three",
+      "size": "14b"
+    },
+    {
+      "reports": [
+        "mac-20261110-211533",
+        "mac-20261110-215949"
+      ],
+      "label": "32B, PR #13",
+      "note": "llama.cpp and Ollama from the first --big 32b run; flowllm streaming from the second",
+      "size": "32b"
+    }
+  ]
 }

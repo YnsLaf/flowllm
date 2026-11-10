@@ -34,22 +34,44 @@ at Ollama's speed. A point is plotted only when the generated text was correct.
 
 For a model that fits in memory, llama.cpp does the math, so matching Ollama is the goal here.
 
-### 14B, the first step towards larger than RAM
+### 14B
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../assets/progress/versus_14b_dark.png">
-  <img src="../assets/progress/versus_14b_light.png" alt="Qwen2.5-14B on the M5: Ollama, llama.cpp, and flowllm on llama.cpp" width="920">
+  <img src="../assets/progress/versus_14b_light.png" alt="Qwen2.5-14B Q4_K_M (8.99 GB) on Apple M5, 16 GB" width="920">
 </picture>
 
 The 14B file is 8.99 GB. About 9 GB of the 16 GB was free, so it still fit, and all three ran the same
-Metal kernels at the same speed. This is not yet the case flowllm is built for. That is a model clearly
-larger than free memory, such as a 32B (19.85 GB as Q4_K_M), which has not been measured.
+Metal kernels at the same speed. This is not the case flowllm is built for.
+
+Reports: `mac-20261110-210309`.
 
 | backend | tok/s | time to first token |
 |---|---|---|
 | flowllm on llama.cpp | 13.8 ± 0.1 | 0.36 s |
 | llama.cpp | 13.9 | 0.34 s |
 | Ollama | 14.3 | 0.40 s |
+
+### 32B
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../assets/progress/versus_32b_dark.png">
+  <img src="../assets/progress/versus_32b_light.png" alt="Qwen2.5-32B Q4_K_M (19.85 GB) on Apple M5, 16 GB: larger than RAM" width="920">
+</picture>
+
+The 32B file is 19.85 GB, more than the whole 16 GB of RAM. llama.cpp and Ollama fault the file in on
+demand, 16 KB at a time, which measured about 0.8 GB/s on an SSD that reads 7 GB/s sequentially.
+flowllm runs the blocks on the CPU from file-backed pages and reads the file ahead of the compute in
+32 MB requests. Memory pressure stayed normal for the whole flowllm run. Running all blocks on the GPU
+instead ran macOS out of memory, so flowllm does not do that above Metal's working-set limit.
+
+Reports: `mac-20261110-211533`, `mac-20261110-215949`.
+
+| backend | tok/s | time to first token |
+|---|---|---|
+| flowllm on llama.cpp | 0.18 ± 0.03 | 9.35 s |
+| llama.cpp | 0.04 | 34.01 s |
+| Ollama | 0.05 | 29.18 s |
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../assets/progress/versus_cpu_dark.png">
