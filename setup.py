@@ -30,6 +30,7 @@ _LEGACY = dict(
     description="Run Hugging Face LLMs by pinning the layers that fit and streaming the rest",
     python_requires=">=3.10",
     packages=find_packages(include=["flowllm*"]),
+    package_data={"flowllm": ["csrc/*", "webui/static/*"]},
     install_requires=[
         "torch>=2.2",
         "transformers>=4.44,<5",
