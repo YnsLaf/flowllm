@@ -44,16 +44,25 @@ class App:
         }
 
     def models(self) -> dict:
+        from ..backends import llamacpp
+        from ..backends.gguf_files import scan
+
         prepared = library.scan_prepared(self.settings.model_dirs)
         return {
             "prepared": [entry.to_json() for entry in prepared],
+            "gguf": [entry.to_json() for entry in scan(self.settings.model_dirs)],
+            "llamacpp": llamacpp.available(),
             "downloads": [entry.to_json() for entry in library.scan_downloads()],
             "suggested": library.SUGGESTED,
             "default_quant": self.settings.default_quant,
         }
 
     def known_model(self, path: str) -> bool:
-        return any(entry.path == path for entry in library.scan_prepared(self.settings.model_dirs))
+        from ..backends.gguf_files import scan
+
+        if any(entry.path == path for entry in library.scan_prepared(self.settings.model_dirs)):
+            return True
+        return any(entry.path == path for entry in scan(self.settings.model_dirs))
 
     # -- actions ----------------------------------------------------------
     def save_settings(self, changes: dict) -> dict:
@@ -111,7 +120,7 @@ class App:
             raise Busy("a job is running; chat is available when it finishes")
         if not self.known_model(path):
             raise ValueError("pick a prepared model from the list")
-        self.chat.load(path, self.settings.engine_kwargs())
+        self.chat.load(path, self.settings)
         return self.chat.status()
 
 

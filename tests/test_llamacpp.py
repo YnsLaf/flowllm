@@ -32,6 +32,29 @@ def test_a_file_larger_than_the_budget_is_not_mlocked():
     assert plan["n_gpu_layers"] * (file_bytes // 48) <= budget
 
 
+def test_unified_memory_puts_every_block_on_the_gpu():
+    # 7B Q4_K_M with 4.9 GB free: a partial offload would only move blocks
+    # to the slower CPU, reading the same pages.
+    plan = plan_residency(
+        file_bytes=4_683_073_952, n_layers=28, pin_budget=4 * 1024**3, gpu=True,
+        unified=True, gpu_limit=12 * 1024**3,
+    )
+    assert plan["n_gpu_layers"] == -1
+    assert plan["use_mlock"] is False
+    assert plan["resident"] == "gpu-paged"
+
+
+def test_unified_memory_caps_blocks_at_the_metal_limit():
+    file_bytes = 20 * 10**9  # a 32B Q4_K_M is on the order of 20 GB
+    limit = 12 * 1024**3
+    plan = plan_residency(
+        file_bytes=file_bytes, n_layers=64, pin_budget=6 * 1024**3, gpu=True, unified=True, gpu_limit=limit,
+    )
+    assert 0 < plan["n_gpu_layers"] < 64
+    assert plan["n_gpu_layers"] * (file_bytes // 64) <= limit
+    assert plan["resident"] == "partial"
+
+
 def test_cpu_keeps_n_gpu_layers_at_zero():
     plan = plan_residency(file_bytes=500_000_000, n_layers=24, pin_budget=2_000_000_000, gpu=False)
     assert plan["n_gpu_layers"] == 0

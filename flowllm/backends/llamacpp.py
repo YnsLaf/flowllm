@@ -15,6 +15,7 @@ from __future__ import annotations
 import struct
 import time
 from pathlib import Path
+from typing import Iterator
 
 from ..hardware import detect
 from ..io_advice import advise_sequential
@@ -67,13 +68,20 @@ def plan_residency(
     n_layers: int | None,
     pin_budget: int,
     gpu: bool,
+    unified: bool = False,
+    gpu_limit: int | None = None,
 ) -> dict:
     """Choose mmap, mlock, and n_gpu_layers for one GGUF.
 
     ``n_gpu_layers`` of -1 means every block. 0 means the compute stays on
-    the CPU and the file is mmap'd. A partial count is how many blocks fit
-    in the pin budget. mlock is on only when the whole file fits, because
-    locking a file larger than RAM fails or forces swap.
+    the CPU and the file is mmap'd. mlock is on only when the whole file
+    fits, because locking a file larger than RAM fails or forces swap.
+
+    On a discrete GPU a partial count is how many blocks fit in the budget.
+    On unified memory (Apple Silicon) the CPU and the GPU read the same
+    pages, so a block on the CPU saves no memory and only runs slower. Every
+    block goes to the GPU, unless the file is larger than ``gpu_limit``
+    (Metal's working-set limit), which caps the count instead.
     """
     file_bytes = max(0, int(file_bytes))
     pin_budget = max(0, int(pin_budget))
@@ -87,6 +95,7 @@ def plan_residency(
         "use_mlock": fits,
         "fits": fits,
         "gpu": bool(gpu),
+        "unified": bool(unified),
     }
     if not gpu:
         plan["n_gpu_layers"] = 0
@@ -95,6 +104,17 @@ def plan_residency(
     if fits:
         plan["n_gpu_layers"] = -1
         plan["resident"] = "gpu"
+        return plan
+    if unified:
+        plan["use_mlock"] = False
+        limit = int(gpu_limit) if gpu_limit else 0
+        if not limit or file_bytes <= limit or layers <= 0:
+            plan["n_gpu_layers"] = -1
+            plan["resident"] = "gpu-paged"
+            return plan
+        per_layer = max(file_bytes // layers, 1)
+        plan["n_gpu_layers"] = int(min(layers, limit // per_layer))
+        plan["resident"] = "partial"
         return plan
     if layers <= 0 or pin_budget <= 0:
         plan["n_gpu_layers"] = 0
@@ -107,6 +127,19 @@ def plan_residency(
     plan["use_mlock"] = False
     plan["resident"] = "partial" if n_gpu else "mmap"
     return plan
+
+
+def unified_limits() -> tuple[bool, int | None]:
+    """Whether memory is unified, and an estimate of Metal's working-set limit.
+
+    Metal reports ``recommendedMaxWorkingSetSize``; on a 16 GB M5 it was
+    12713 MB, about three quarters of RAM. That fraction is used here so
+    no Metal device has to be opened just to plan.
+    """
+    hardware = detect()
+    if not hardware.unified:
+        return False, None
+    return True, int(hardware.ram_total * 0.75)
 
 
 def pin_budget_and_gpu(max_ram: int | None = None) -> tuple[int, bool]:
@@ -210,6 +243,19 @@ def _read_value(handle, vtype: int):
     return None
 
 
+def reset_perf(llm) -> None:
+    """Zero llama.cpp's counters, so the next read covers one call only."""
+    ctx = getattr(getattr(llm, "_ctx", None), "ctx", None)
+    if ctx is None:
+        return
+    try:
+        import llama_cpp
+
+        llama_cpp.llama_perf_context_reset(ctx)
+    except Exception:
+        pass
+
+
 def read_perf(llm) -> tuple[float | None, float | None]:
     """tok/s and TTFT from ``llama_perf_context``. Both are None if it is missing.
 
@@ -244,38 +290,84 @@ class LlamaCppSession:
         self,
         path: Path,
         *,
-        n_ctx: int = 2048,
+        n_ctx: int = 4096,
         max_ram: int | None = None,
+        n_gpu_layers: int | None = None,
         loader=None,
         perf_reader=None,
+        budget: tuple[int, bool] | None = None,
     ):
         path = Path(path)
         if not path.is_file():
             raise FileNotFoundError(f"{path} is not a GGUF file.")
         if loader is None and not available():
             raise RuntimeError(INSTALL_HINT)
-        budget, gpu = pin_budget_and_gpu(max_ram)
+        pin_budget, gpu = budget if budget is not None else pin_budget_and_gpu(max_ram)
         self.path = path
+        unified, gpu_limit = unified_limits() if gpu else (False, None)
         self.plan = plan_residency(
             file_bytes=path.stat().st_size,
             n_layers=read_block_count(path),
-            pin_budget=budget,
+            pin_budget=pin_budget,
             gpu=gpu,
+            unified=unified,
+            gpu_limit=gpu_limit,
         )
+        if n_gpu_layers is not None:
+            # An explicit count from the user wins over the budget.
+            self.plan["n_gpu_layers"] = int(n_gpu_layers)
+            self.plan["resident"] = "manual"
         self.plan["readahead"] = advise_sequential(path)
+        self.plan["n_ctx"] = int(n_ctx)
         self._perf = perf_reader or read_perf
         factory = loader or _default_loader
         n_gpu = self.plan["n_gpu_layers"]
         self.llm = factory(
             model_path=str(path),
-            n_gpu_layers=0x7FFFFFFF if n_gpu < 0 else int(n_gpu),
+            n_gpu_layers=-1 if n_gpu < 0 else int(n_gpu),
             use_mmap=True,
             use_mlock=bool(self.plan["use_mlock"]),
             n_ctx=int(n_ctx),
             verbose=False,
         )
 
+    def chat(
+        self,
+        messages: list[dict],
+        max_new_tokens: int,
+        temperature: float = 0.7,
+        top_p: float = 0.9,
+    ) -> Iterator[str]:
+        """Stream an answer. The GGUF's own chat template formats ``messages``."""
+        reset_perf(self.llm)
+        stream = self.llm.create_chat_completion(
+            messages=messages,
+            max_tokens=int(max_new_tokens),
+            temperature=float(temperature),
+            top_p=float(top_p),
+            stream=True,
+        )
+        for chunk in stream:
+            choices = chunk.get("choices") or []
+            if not choices:
+                continue
+            piece = (choices[0].get("delta") or {}).get("content")
+            if piece:
+                yield piece
+
+    def count_tokens(self, text: str) -> int:
+        return len(self.llm.tokenize(text.encode("utf-8"), add_bos=False, special=False))
+
+    def perf(self) -> tuple[float | None, float | None]:
+        """tok/s and TTFT of the last call, from llama.cpp's own counters."""
+        return self._perf(self.llm)
+
     def generate(self, prompt: str, max_new_tokens: int, temperature: float = 0.0) -> dict:
+        # Drop the cached prompt, so a repeat measures prompt eval again.
+        reset = getattr(self.llm, "reset", None)
+        if reset is not None:
+            reset()
+        reset_perf(self.llm)
         started = time.perf_counter()
         result = self.llm(
             prompt,
