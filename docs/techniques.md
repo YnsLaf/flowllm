@@ -14,9 +14,13 @@ A later run on the same Mac, after that dequant fix, produced sensible 7B text (
 
 ![7B streamed, before packed-on-device](../assets/mac_m5_7b_streamed.png)
 
-The pin budget on unified memory is now free memory minus 2 GB, and a quantized shard costs its file size. Packed weights stay packed on MPS and decode uses the Metal GEMV (signed int8, one thread per output row). A streamed layer is read, copied onto the device once, and multiplied. The self-test records read, copy, dequant, and matmul seconds per token. This VM cannot time the 7B after the change. The next Mac run is the measurement.
+A later Mac run put the shader back on every quantized decode. `mps-check` only compared a 64×128 int4 matrix and passed, while 7B int8 generation was `!!!!!!!!` and 7B int4 produced NaN logits. The check now runs the same `gemv` entry generation uses: signed int8, grouped int4, rows taller than K, and the Qwen2.5-7B shapes `3584×3584`, `18944×3584`, `3584×18944`, and `152064×3584`, with bfloat16 activations around magnitude 1. The reference is dequantize + matmul on MPS. Each shape is checked once at load. A failure stays on dequantize + matmul for that shape. A pass is timed against matmul, and the faster one is kept. Small resident matrices (the 0.5B linears and its tied head) may be expanded once, which is the path that was quicker than the shader. A 7B MLP is not expanded. The shader launches in tiles of 4096 rows so a tall matrix is not one grid.
 
-Ollama and llama.cpp are timed automatically when `ollama` or `llama-cli` is on PATH. A missing `qwen2.5:7b` is pulled, and a Q4_K_M GGUF is downloaded unless `FLOWLLM_LLAMA_GGUF` is set. `--no-compare` skips both. `--quick` compares the 0.5B tags instead, about 0.4 GB rather than 4.7 GB.
+The unified pin budget is the larger of psutil's available memory and `vm_stat` free + inactive pages, capped by total RAM minus 2.5 GB, then minus 1 GB for the KV cache and activations. A quantized shard still costs its file size. With about 7 GB free that budget covers the 4.6 GB int4 file. With about 8.9 GB free it also covers the 7.1 GB int8 file. The bench records the budget, the weight bytes, free memory at plan time, and `torch.mps` allocated bytes. Peak RSS on macOS does not include every Metal buffer, so a small RSS next to a full pin is not by itself a failed pin.
+
+Streamed layers are still read from the safetensors mmap. The device copy goes into a buffer that is reused on the next token, with one non-blocking copy, and the timer waits for that copy before it stops. Read of the next layer still overlaps the current layer. The profile synchronizes around matmul as well, so a GPU kernel is not charged to the following copy.
+
+Ollama is timed with `POST /api/generate` and `stream: false`. tok/s is `eval_count / eval_duration` and TTFT is `prompt_eval_duration` (both durations are nanoseconds). The CLI transcript is not parsed. llama.cpp uses the single-file `bartowski/Qwen2.5-7B-Instruct-GGUF` `Qwen2.5-7B-Instruct-Q4_K_M.gguf`. The official Qwen repo splits that quant into `-00001-of-00002` and a second shard, and the unsuffixed name 404s. tok/s is parsed from the `eval time` line and TTFT from `prompt eval time`. `--no-compare` skips both. `--quick` uses the 0.5B tags. This VM has no MPS device, so none of those speeds are claimed here.
 
 `flowllm tune` still tries a few switches and keeps the fastest one that matches the reference tokens. It has not been run on this Mac. The MLX module only reports whether `mlx` imports. Generation does not dispatch to it.
 
@@ -59,7 +63,7 @@ AVX-512 on this Xeon was slower: 0.81 ms against 0.20 ms for the same projection
 
 NEON, including a 4-wide loop, is compiled only on ARM. It was not run here. The arithmetic is the scalar one, which the unit tests check against dequantization.
 
-The Metal shader is `flowllm/mps_gemv.py`. `flowllm mps-check` compiles it on MPS and compares a random matmul to the CPU reference. This VM cannot do that. The commands for a MacBook Air (M-series, 16 GB, macOS, Python 3.12) are in the README.
+The Metal shader is `flowllm/mps_gemv.py`. `flowllm mps-check` compiles it on MPS and compares it with dequantize + matmul for the shapes above. This VM cannot do that. The commands for a MacBook Air (M-series, 16 GB, macOS, Python 3.12) are in the README.
 
 The CUDA kernel is `flowllm/csrc/packed_gemv.cu`. It is not built unless `FLOWLLM_CUDA_GEMV=1` and `nvcc` exists. This machine has neither a GPU nor nvcc, so CUDA keeps the dequantize-and-GEMM path, which does run wherever PyTorch has CUDA.
 

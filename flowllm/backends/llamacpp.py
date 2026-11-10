@@ -1,0 +1,318 @@
+"""llama.cpp as the matmul backend. Flowllm still chooses what stays resident.
+
+llama.cpp is MIT-licensed. This module does not vendor it. ``llama-cpp-python``
+is an optional import, so the rest of the package installs without a compiler.
+
+What this can do: open a GGUF with mmap, mlock it when the file fits in the
+pin budget, and set ``n_gpu_layers`` so Metal or CUDA runs that many blocks.
+What it cannot do: load and free one ggml layer per token. ``llama_model_load``
+maps the whole file. A dense model uses every layer on every token, so a file
+larger than RAM is paged by the OS, not streamed the way a safetensors shard is.
+"""
+
+from __future__ import annotations
+
+import struct
+import time
+from pathlib import Path
+
+from ..hardware import detect
+from ..io_advice import advise_sequential
+from ..planner import budgets_for
+
+INSTALL_HINT = (
+    "llama-cpp-python is not installed. It is optional, and llama.cpp itself "
+    "is MIT-licensed. The rest of flowllm does not need it. "
+    "Install with: pip install 'flowllm[llamacpp]'. "
+    "On a Mac the Metal build is CMAKE_ARGS='-DGGML_METAL=on' pip install llama-cpp-python."
+)
+
+# GGUF value types we have to skip to reach block_count. Unknown types stop the scan.
+_SCALAR = {
+    0: 1,  # uint8
+    1: 1,  # int8
+    2: 2,
+    3: 2,
+    4: 4,  # uint32
+    5: 4,  # int32
+    6: 4,  # float32
+    7: 1,  # bool
+    10: 8,  # uint64
+    11: 8,  # int64
+    12: 8,  # float64
+}
+_INT_TYPES = {4, 5, 10, 11}
+
+
+def available() -> bool:
+    try:
+        import llama_cpp  # noqa: F401
+    except Exception:
+        return False
+    return True
+
+
+def status() -> str:
+    if available():
+        import llama_cpp
+
+        version = getattr(llama_cpp, "__version__", "unknown")
+        return f"llama-cpp-python {version} is installed. --backend llamacpp can load a GGUF."
+    return INSTALL_HINT
+
+
+def plan_residency(
+    *,
+    file_bytes: int,
+    n_layers: int | None,
+    pin_budget: int,
+    gpu: bool,
+) -> dict:
+    """Choose mmap, mlock, and n_gpu_layers for one GGUF.
+
+    ``n_gpu_layers`` of -1 means every block. 0 means the compute stays on
+    the CPU and the file is mmap'd. A partial count is how many blocks fit
+    in the pin budget. mlock is on only when the whole file fits, because
+    locking a file larger than RAM fails or forces swap.
+    """
+    file_bytes = max(0, int(file_bytes))
+    pin_budget = max(0, int(pin_budget))
+    layers = int(n_layers) if n_layers else 0
+    fits = file_bytes > 0 and file_bytes <= pin_budget
+    plan = {
+        "file_bytes": file_bytes,
+        "pin_budget": pin_budget,
+        "n_layers": layers or None,
+        "use_mmap": True,
+        "use_mlock": fits,
+        "fits": fits,
+        "gpu": bool(gpu),
+    }
+    if not gpu:
+        plan["n_gpu_layers"] = 0
+        plan["resident"] = "pinned" if fits else "mmap"
+        return plan
+    if fits:
+        plan["n_gpu_layers"] = -1
+        plan["resident"] = "gpu"
+        return plan
+    if layers <= 0 or pin_budget <= 0:
+        plan["n_gpu_layers"] = 0
+        plan["resident"] = "mmap"
+        plan["use_mlock"] = False
+        return plan
+    per_layer = max(file_bytes // layers, 1)
+    n_gpu = min(layers, pin_budget // per_layer)
+    plan["n_gpu_layers"] = int(n_gpu)
+    plan["use_mlock"] = False
+    plan["resident"] = "partial" if n_gpu else "mmap"
+    return plan
+
+
+def pin_budget_and_gpu(max_ram: int | None = None) -> tuple[int, bool]:
+    """Bytes the planner will pin, and whether a GPU backend exists."""
+    hardware = detect()
+    vram, ram = budgets_for(hardware, None, max_ram)
+    return int(vram) + int(ram), hardware.backend in {"mps", "cuda"}
+
+
+def read_block_count(path: Path) -> int | None:
+    """``{arch}.block_count`` from the GGUF header. None if it is not there.
+
+    Only the metadata is read. The tensor bytes stay on disk.
+    """
+    fields = _read_metadata(Path(path), stop_after_block_count=True)
+    arch = fields.get("general.architecture")
+    if isinstance(arch, str):
+        value = fields.get(f"{arch}.block_count")
+        if isinstance(value, int) and value > 0:
+            return value
+    for key, value in fields.items():
+        if key.endswith(".block_count") and isinstance(value, int) and value > 0:
+            return value
+    return None
+
+
+def _read_metadata(path: Path, stop_after_block_count: bool = False) -> dict:
+    try:
+        handle = path.open("rb")
+    except OSError:
+        return {}
+    with handle:
+        if handle.read(4) != b"GGUF":
+            return {}
+        version_blob = handle.read(4)
+        if len(version_blob) < 4:
+            return {}
+        version = struct.unpack("<I", version_blob)[0]
+        if version < 2:
+            return {}
+        counts = handle.read(16)
+        if len(counts) < 16:
+            return {}
+        _n_tensors, n_kv = struct.unpack("<QQ", counts)
+        if n_kv > 100_000:
+            return {}
+        found: dict = {}
+        for _ in range(n_kv):
+            try:
+                key = _read_string(handle)
+                vtype = struct.unpack("<I", handle.read(4))[0]
+                value = _read_value(handle, vtype)
+            except (OSError, ValueError, struct.error):
+                break
+            if key == "general.architecture" or key.endswith(".block_count"):
+                found[key] = value
+            if stop_after_block_count and _has_block_count(found):
+                break
+        return found
+
+
+def _has_block_count(fields: dict) -> bool:
+    arch = fields.get("general.architecture")
+    if isinstance(arch, str) and isinstance(fields.get(f"{arch}.block_count"), int):
+        return True
+    return any(key.endswith(".block_count") and isinstance(value, int) for key, value in fields.items())
+
+
+def _read_string(handle) -> str:
+    blob = handle.read(8)
+    if len(blob) < 8:
+        raise ValueError("truncated gguf string")
+    length = struct.unpack("<Q", blob)[0]
+    if length > 1_000_000:
+        raise ValueError("gguf string is too long")
+    data = handle.read(length)
+    if len(data) < length:
+        raise ValueError("truncated gguf string")
+    return data.decode("utf-8", "replace")
+
+
+def _read_value(handle, vtype: int):
+    if vtype == 8:
+        return _read_string(handle)
+    if vtype == 9:
+        element = struct.unpack("<I", handle.read(4))[0]
+        count = struct.unpack("<Q", handle.read(8))[0]
+        if count > 1_000_000:
+            raise ValueError("gguf array is too long")
+        for _ in range(count):
+            _read_value(handle, element)
+        return None
+    size = _SCALAR.get(vtype)
+    if size is None:
+        raise ValueError(f"unknown gguf type {vtype}")
+    blob = handle.read(size)
+    if len(blob) < size:
+        raise ValueError("truncated gguf value")
+    if vtype in _INT_TYPES:
+        return int.from_bytes(blob, "little", signed=vtype in {5, 11})
+    return None
+
+
+def read_perf(llm) -> tuple[float | None, float | None]:
+    """tok/s and TTFT from ``llama_perf_context``. Both are None if it is missing.
+
+    ``t_eval_ms`` is the decode time and ``t_p_eval_ms`` is the prompt eval,
+    which is the time to the first token.
+    """
+    ctx_box = getattr(llm, "_ctx", None)
+    ctx = getattr(ctx_box, "ctx", None)
+    if ctx is None:
+        return None, None
+    try:
+        import llama_cpp
+
+        perf = llama_cpp.llama_perf_context(ctx)
+    except Exception:
+        return None, None
+    try:
+        t_eval = float(perf.t_eval_ms)
+        n_eval = int(perf.n_eval)
+        t_prompt = float(perf.t_p_eval_ms)
+    except (TypeError, ValueError, AttributeError):
+        return None, None
+    tok_s = (n_eval / (t_eval / 1000.0)) if t_eval > 0 and n_eval > 0 else None
+    ttft = (t_prompt / 1000.0) if t_prompt > 0 else None
+    return tok_s, ttft
+
+
+class LlamaCppSession:
+    """One loaded GGUF. The plan is fixed at construction."""
+
+    def __init__(
+        self,
+        path: Path,
+        *,
+        n_ctx: int = 2048,
+        max_ram: int | None = None,
+        loader=None,
+        perf_reader=None,
+    ):
+        path = Path(path)
+        if not path.is_file():
+            raise FileNotFoundError(f"{path} is not a GGUF file.")
+        if loader is None and not available():
+            raise RuntimeError(INSTALL_HINT)
+        budget, gpu = pin_budget_and_gpu(max_ram)
+        self.path = path
+        self.plan = plan_residency(
+            file_bytes=path.stat().st_size,
+            n_layers=read_block_count(path),
+            pin_budget=budget,
+            gpu=gpu,
+        )
+        self.plan["readahead"] = advise_sequential(path)
+        self._perf = perf_reader or read_perf
+        factory = loader or _default_loader
+        n_gpu = self.plan["n_gpu_layers"]
+        self.llm = factory(
+            model_path=str(path),
+            n_gpu_layers=0x7FFFFFFF if n_gpu < 0 else int(n_gpu),
+            use_mmap=True,
+            use_mlock=bool(self.plan["use_mlock"]),
+            n_ctx=int(n_ctx),
+            verbose=False,
+        )
+
+    def generate(self, prompt: str, max_new_tokens: int, temperature: float = 0.0) -> dict:
+        started = time.perf_counter()
+        result = self.llm(
+            prompt,
+            max_tokens=int(max_new_tokens),
+            temperature=float(temperature),
+            echo=False,
+        )
+        elapsed = time.perf_counter() - started
+        text = ""
+        completion_tokens = None
+        if isinstance(result, dict):
+            choices = result.get("choices") or []
+            if choices:
+                text = str(choices[0].get("text") or "")
+            usage = result.get("usage") or {}
+            if isinstance(usage.get("completion_tokens"), int):
+                completion_tokens = usage["completion_tokens"]
+        tok_s, ttft = self._perf(self.llm)
+        if tok_s is None and completion_tokens and elapsed > 0:
+            tok_s = completion_tokens / elapsed
+        return {
+            "status": "ok",
+            "text": text,
+            "seconds": elapsed,
+            "new_tokens": completion_tokens,
+            "tokens_per_second": tok_s,
+            "ttft_seconds": ttft,
+            "plan": dict(self.plan),
+        }
+
+    def close(self) -> None:
+        closer = getattr(self.llm, "close", None)
+        if closer is not None:
+            closer()
+
+
+def _default_loader(**kwargs):
+    from llama_cpp import Llama
+
+    return Llama(**kwargs)
