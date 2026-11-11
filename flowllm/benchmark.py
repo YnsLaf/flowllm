@@ -445,6 +445,8 @@ def _run_worker(name, python, payload: dict, prompt, tokens, dtype, out_dir: Pat
         cmd.extend(["--kv-bits", str(payload["kv_bits"])])
     if payload.get("attn"):
         cmd.extend(["--attn", str(payload["attn"])])
+    if payload.get("draft"):
+        cmd.extend(["--draft", str(payload["draft"])])
     if payload.get("predictor"):
         cmd.append("--predictor")
         cmd.extend(["--budget", str(payload.get("budget", 0.5))])

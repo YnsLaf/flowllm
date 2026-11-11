@@ -174,7 +174,8 @@ def test_big_32b_uses_its_own_file_and_fewer_tokens():
     from flowllm.selftest import GIANT, _kind, build_big_jobs
 
     jobs = build_big_jobs(tokens=16, compare=True, gguf=True, size="32b")
-    assert [job.name for job in jobs] == ["32b-llamacpp", "llama.cpp-32b", "ollama-32b"]
+    assert [job.name for job in jobs] == ["32b-llamacpp", "32b-llamacpp-draft", "llama.cpp-32b", "ollama-32b"]
+    assert [job.draft for job in jobs] == [False, True, False, False]
     assert {job.model_id for job in jobs} == {GIANT}
-    assert all(job.tokens == 8 for job in jobs)
+    assert all(job.tokens == 16 for job in jobs)
     assert all(_kind(job) == "32b" for job in jobs)
