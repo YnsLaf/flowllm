@@ -78,6 +78,8 @@ class GgufChat:
             n_ctx=settings.context_length if settings is not None else 4096,
             max_ram=parse_size(settings.max_ram) if settings is not None else None,
             n_gpu_layers=n_gpu,
+            draft=settings.draft if settings is not None else "auto",
+            draft_k=settings.draft_k if settings is not None else None,
         )
 
     def stream(self, messages, max_new_tokens, temperature, top_p):
@@ -95,6 +97,7 @@ class GgufChat:
             "in_memory": on_gpu,
             "on_disk": max(0, layers - on_gpu),
             "plan": plan.get("resident"),
+            "draft": Path(plan["draft"]).name if plan.get("draft") else None,
             "engine_tokens_per_second": tok_s,
         }
 

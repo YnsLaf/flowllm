@@ -443,29 +443,29 @@
     {
       "reports": [
         "mac-20261110-211533",
-        "mac-20261110-215949"
+        "mac-20261111-144053"
       ],
-      "label": "32B, PR #13",
-      "note": "llama.cpp and Ollama from the first --big 32b run; flowllm streaming from the second",
+      "label": "32B, PR #15",
+      "note": "flowllm and llama.cpp (CPU, no repack) in one run, 16 tokens; Ollama from the day before with its defaults, 8 tokens",
       "size": "32b",
       "rows": {
         "bench 32b-llamacpp": {
           "status": "ok",
-          "tokens_per_second": 0.18069414780239304,
-          "tokens_per_second_std": 0.02535678177129538,
-          "ttft_seconds": 9.352745666666667,
-          "peak_rss_bytes": 9375793152.0,
+          "tokens_per_second": 0.17669373687475232,
+          "tokens_per_second_std": 0.029722138539048083,
+          "ttft_seconds": 15.032881666666668,
+          "peak_rss_bytes": 11818298026.666666,
           "correct_text": true,
-          "text": "A transformer layer processes input data by attending"
+          "text": "A transformer layer processes input data by attending to different parts of the input to compute"
         },
         "compare llama.cpp-32b": {
           "status": "ok",
-          "tokens_per_second": 0.04,
+          "tokens_per_second": 0.05,
           "tokens_per_second_std": null,
-          "ttft_seconds": 34.0078,
+          "ttft_seconds": 22.71023,
           "peak_rss_bytes": null,
           "correct_text": true,
-          "text": "A transformer layer processes input data by attending"
+          "text": "A transformer layer processes input data using self-attention mechanisms to weigh the importance of"
         },
         "compare ollama-32b": {
           "status": "ok",
@@ -475,6 +475,15 @@
           "peak_rss_bytes": null,
           "correct_text": true,
           "text": "A transformer layer processes input data by attending"
+        },
+        "bench 32b-llamacpp-draft": {
+          "status": "ok",
+          "tokens_per_second": 0.09779272742770455,
+          "tokens_per_second_std": 0.007115864671860103,
+          "ttft_seconds": 21.500670000000355,
+          "peak_rss_bytes": 10918712661.333334,
+          "correct_text": true,
+          "text": "A transformer layer processes input data by attending to different parts of the input to compute"
         }
       }
     }

@@ -63,6 +63,62 @@ Why each part is there, from runs on the M5 (16 GB) with `Qwen2.5-32B-Instruct-Q
 
 What is not known yet: where the remaining 5.5 s per token go. Neither the SSD (pinning did not help) nor the thread count is the limit. Page-table work for the remapped pages is a candidate and has not been measured.
 
+## Larger than RAM, part two: a draft model guesses ahead
+
+### What the remaining time was
+
+`sample` on the streaming 32B run (12 tokens, 0.258 tok/s, 15 s sampled): the top of the stack was `ggml_vec_dot_q4_K_q8_K` (42,566 samples) and `ggml_vec_dot_q6_K_q8_K` (4,628), against 9,647 in the streamer's `preadv`, while the rest of the samples were idle thread waits. So the time went into the CPU's matrix-vector work, not into waiting for the SSD.
+
+Putting part of the model on Metal did not change that. With 16 of 64 blocks on the GPU the run was 0.259 tok/s, and with 24 it was 0.194 (12 tokens each, single runs, streamer on).
+
+### llama.cpp's direct I/O is not an alternative
+
+`llama-bench -lm dio` reads the whole file into memory instead of mapping it. On the CPU (`-ngl 0 --repack 0`) the memory guard stopped it at critical pressure after 3.5 s, and on the GPU (`-ngl -1`) after 14 s. llama.cpp's best setting that finished was `-lm mmap -ngl 0 --repack 0`: 0.0529 tok/s (8 tokens, 1 repeat).
+
+### Speculative decoding on the stream plan
+
+A pass over the 32B model costs about the same whether it scores one token or nine: the weights are read and unpacked once either way. A small model of the same family (`Qwen2.5-0.5B-Instruct-Q8_0.gguf`, 531 MB, on Metal) guesses the next `k` tokens. One big pass checks all of them and keeps the prefix it agrees with. With greedy decoding the output is the big model's own text, and every run below produced the same words as the run without a draft.
+
+32B Q4_K_M, stream plan, 24 tokens, single runs:
+
+| draft | k | tok/s | big passes |
+|---|---:|---:|---:|
+| none | | 0.225 | 24 |
+| 0.5B Q8_0 | 6 | 0.506 | 9 |
+| 0.5B Q8_0 | 8 | 0.795, repeat 0.738 | 7 |
+| 0.5B Q8_0 | 10 | 0.246 | 6 |
+| 0.5B Q8_0 | 12 | 0.227, repeat 0.195 | 7 |
+| 1.5B Q8_0 | 8 | 0.274 | 6 |
+
+With the self-test prompt ("...in two short sentences."), 16 tokens, single runs: no draft 0.242, draft k=8 0.528 (7 passes instead of 16), the same with `n_ctx=2048` 0.457.
+
+### Heat decides whether the draft helps
+
+The MacBook Air has no fan. In `flowllm selftest --big 32b` the draft row came after several minutes of full load and was slower than no draft: 0.119 ± 0.015 against 0.195 ± 0.013 (report `mac-20261111-153247`, 3 repeats each). Run on its own, the same bench worker with the draft measured 0.485. A sequence of three no-draft runs (0.200, 0.194, 0.195) followed by a draft run gave 0.159. After three minutes idle, three draft runs in a row gave 0.494, 0.497, and 0.441. After four minutes of a pure CPU load (ten `yes` processes, no model, no I/O), a draft run gave 0.257. macOS reported no thermal or performance warning in `pmset -g therm` at any point, but the slowdown follows the heat.
+
+So the draft roughly doubles the speed while the machine is cool, as in a chat with pauses, and stops paying off under sustained load on a fanless Mac. It stays on by default for the stream plan. `--draft none` turns it off.
+
+Above eight guesses each pass got roughly four times slower, in both repeats. The cause is not known; a different CPU matmul path for wider batches is a guess. The larger 1.5B draft was slow for a reason that is not known either. `k=8` with the smallest matching draft is the default.
+
+The session picks a draft on its own only for the stream plan: the smallest GGUF on disk with the same architecture, tokenizer model, pre-tokenizer, and merge count, at most 1/8 the size of the big file. The token table may differ in length (the 32B pads it to 152,064 entries and the 0.5B to 151,936, over the same 151,387 merges). `flowllm chat --draft none` turns it off, and `--draft PATH` names one. With a draft, llama.cpp's own counters include rejected guesses, so the tok/s comes from the wall clock after the prompt instead.
+
+This idea is not new. Speculative decoding is well known, and pairing it with offloaded weights is what SpecExec does. What is measured here is that it works on top of llama.cpp's kernels and the streamer, on a 16 GB Mac, with a model larger than RAM.
+
+## 32B: all programs in one run
+
+`flowllm selftest --big 32b`, report `mac-20261111-144053`, 16 tokens, greedy, behind a memory guard. llama.cpp and Ollama ran on the CPU from the mapped file (`-ngl 0 --no-repack`, Ollama `num_gpu: 0`), because their all-GPU default grew swap by 3.2 GB until the guard stopped the run.
+
+| row | tok/s | text |
+|---|---|---|
+| flowllm, stream plan | 0.177 ± 0.030 (3 repeats) | "A transformer layer processes input data by attending to different parts of the input to compute" |
+| flowllm, stream plan + draft | 0.098 ± 0.007 (3 repeats, after the row above; see "Heat") | same |
+| llama.cpp (`llama-bench -ngl 0 --repack 0`) | 0.050 | "A transformer layer processes input data using self-attention mechanisms..." |
+| Ollama (`num_gpu: 0`) | not measured: the guard stopped it at +3.0 GB swap | |
+
+The Ollama figure that exists is from the day before with Ollama's default settings: 0.047 tok/s, 8 tokens, one run (report `mac-20261110-211533`).
+
+`selftest --big` skips `mps-check`: its 152064x3584 test matrices pushed the Mac to critical memory pressure before the 32B run started.
+
 ## Where the GGUF comes from
 
 `flowllm chat` and the web page accept a `.gguf` path, a GGUF in the Hugging Face cache, or `ollama:NAME:TAG`. Ollama keeps each model as a content-addressed blob whose manifest names it; that blob is a plain GGUF, so flowllm maps it in place and nothing is downloaded or copied. The self-test uses the same order for both llama.cpp rows: `FLOWLLM_LLAMA_GGUF`, then a pulled Ollama model of the right size, then the bartowski single-file download.

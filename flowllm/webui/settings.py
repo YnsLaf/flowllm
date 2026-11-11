@@ -16,6 +16,7 @@ _CHOICES = {
     "kv_bits": (16, 8),
     "compare": ("auto", "on", "off"),
     "default_quant": ("none", "int8", "int4"),
+    "draft": ("auto", "none"),
 }
 _SIZE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*([kmgt]?b)?\s*$", re.IGNORECASE)
 
@@ -36,6 +37,8 @@ class Settings:
     # llama.cpp (GGUF files).
     gpu_layers: str = "auto"
     context_length: int = 4096
+    draft: str = "auto"
+    draft_k: int = 8
     # Generation.
     system_prompt: str = "You are a helpful assistant."
     max_new_tokens: int = 256

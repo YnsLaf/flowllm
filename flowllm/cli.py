@@ -119,6 +119,12 @@ def build_parser() -> _Parser:
     )
     chat.add_argument("--gpu-layers", type=int, default=None, help="llama.cpp: blocks on the GPU (-1 = all)")
     chat.add_argument("--n-ctx", type=int, default=4096, help="llama.cpp: context length in tokens")
+    chat.add_argument(
+        "--draft",
+        default="auto",
+        help="llama.cpp, streamed models only: a small GGUF that guesses ahead, auto, or none",
+    )
+    chat.add_argument("--draft-k", type=int, default=None, help="tokens the draft guesses per pass (default 8)")
     chat.set_defaults(func=cmd_chat)
 
     predict = sub.add_parser("predictor", parents=[common], help="fit the optional activation predictor")
@@ -402,13 +408,23 @@ def cmd_chat(args) -> int:
 def _chat_gguf(args, path: Path, out) -> int:
     from .backends.llamacpp import LlamaCppSession
 
-    session = LlamaCppSession(path, n_ctx=args.n_ctx, max_ram=args.max_ram, n_gpu_layers=args.gpu_layers)
+    session = LlamaCppSession(
+        path,
+        n_ctx=args.n_ctx,
+        max_ram=args.max_ram,
+        n_gpu_layers=args.gpu_layers,
+        draft=args.draft,
+        draft_k=args.draft_k,
+    )
     plan = session.plan
     gpu = "all" if plan["n_gpu_layers"] < 0 else plan["n_gpu_layers"]
     out.print(
         f"[{ACCENT}]llama.cpp[/]  {path.name}  {format_bytes(plan['file_bytes'])}  "
         f"gpu layers {gpu} of {plan.get('n_layers') or '?'}  mlock {'on' if plan['use_mlock'] else 'off'}"
     )
+    if plan.get("stream"):
+        draft = Path(plan["draft"]).name if plan.get("draft") else "none"
+        out.print(f"[dim]larger than memory: streamed on the CPU, draft {draft}[/dim]")
     out.print("[dim]/exit  /clear[/dim]\n")
     messages: list[dict] = []
     while True:
@@ -432,7 +448,7 @@ def _chat_gguf(args, path: Path, out) -> int:
             parts.append(piece)
             out.print(piece, end="")
         tok_s, _ttft = session.perf()
-        out.print(f"\n[dim]{tok_s:.1f} tok/s[/dim]\n" if tok_s else "\n")
+        out.print(f"\n[dim]{tok_s:.2f} tok/s[/dim]\n" if tok_s else "\n")
         messages.append({"role": "assistant", "content": "".join(parts).strip()})
     session.close()
     return 0
