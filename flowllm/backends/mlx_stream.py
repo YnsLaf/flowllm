@@ -327,6 +327,13 @@ def load_streamed(model_dir: str | Path, budget_bytes: int, depth: int = 3, work
 # MLX's cache. Memory MLX allocates is wired: with only 4 GB left over, the
 # 32B run reached critical memory pressure on the M5; 6.5 GB stayed normal.
 RESERVE_BYTES = int(6.5 * 1024**3)
+# A mixture-of-experts model needs no draft and no read slots, and every
+# byte left goes to the expert cache, which sets its speed. Qwen3-30B-A3B on
+# the M5 with 9.3 to 10 GB available: a 2.5 GB reserve (51 to 55 experts per
+# layer) stayed at normal pressure without swap, at 14.7 to 26.3 tok/s;
+# 6.5 GB left 17 slots and 7.4 to 8.9 tok/s. 3 GB keeps half a GB more for
+# other apps.
+EXPERT_RESERVE_BYTES = 3 * 1024**3
 # Measured on the 32B with a 1.5B draft, 32 tokens: k=3 0.771, k=4 0.815,
 # k=5 0.685 tok/s.
 DRAFT_K = 4
@@ -417,23 +424,42 @@ class MlxSession:
         *,
         draft: str | Path | None = "auto",
         draft_k: int = DRAFT_K,
-        reserve_bytes: int = RESERVE_BYTES,
+        reserve_bytes: int | None = None,
         available_bytes: int | None = None,
     ):
         import mlx.core as mx
         import psutil
         from mlx_lm import load
 
+        from . import mlx_experts
+
         self.path = Path(model_dir)
         if not is_mlx_model(self.path):
             raise FileNotFoundError(f"{self.path} is not an MLX model folder.")
         mx.set_cache_limit(512 * 1024**2)
-        available = psutil.virtual_memory().available if available_bytes is None else available_bytes
+        moe = mlx_experts.is_moe(self.path)
+        if reserve_bytes is None:
+            reserve_bytes = EXPERT_RESERVE_BYTES if moe else RESERVE_BYTES
+        if available_bytes is None:
+            from ..planner import free_or_file_cache_bytes
+
+            available = psutil.virtual_memory().available
+            if moe:
+                # The expert cache takes all that is left, so count the file
+                # cache macOS gives back, or one earlier model run halves it.
+                available = max(available, free_or_file_cache_bytes())
+        else:
+            available = available_bytes
         budget = max(0, int(available) - int(reserve_bytes))
         size = model_bytes(self.path)
         self.streamed = size > budget
         self.prefetcher = None
-        if self.streamed:
+        self.experts = None
+        if self.streamed and moe:
+            self.model, self.tokenizer, self.experts = mlx_experts.load_expert_streamed(self.path, budget)
+            self.layers = len(self.model.model.layers)
+            self.resident = self.layers
+        elif self.streamed:
             self.model, self.tokenizer, info = load_streamed(self.path, budget)
             self.prefetcher = info["prefetcher"]
             self.layers = info["layers"]
@@ -447,8 +473,11 @@ class MlxSession:
         self.draft_path = None
         self.draft_model = None
         self.draft_k = int(draft_k)
-        if self.streamed and draft is not None and str(draft).lower() != "none":
-            chosen = pick_draft(self.path, scan_mlx()) if str(draft).lower() == "auto" else Path(draft)
+        # A mixture-of-experts model gets no automatic draft: checking several
+        # guesses at once touches more experts, and that trade is not measured.
+        auto = str(draft).lower() == "auto"
+        if self.streamed and draft is not None and str(draft).lower() != "none" and not (auto and self.experts):
+            chosen = pick_draft(self.path, scan_mlx()) if auto else Path(draft)
             if chosen is not None:
                 self.draft_model = load(str(chosen))[0]
                 self.draft_path = chosen
@@ -486,7 +515,7 @@ class MlxSession:
         }
 
     def info(self) -> dict:
-        return {
+        out = {
             "backend": "mlx",
             "device": "gpu",
             "dtype": "mlx-4bit" if "4bit" in str(self.path) else "mlx",
@@ -496,6 +525,13 @@ class MlxSession:
             "draft": repo_name(self.draft_path) if self.draft_path else None,
             "engine_tokens_per_second": self.last.get("tokens_per_second"),
         }
+        if self.experts:
+            from .mlx_experts import cache_stats
+
+            out["plan"] = "experts"
+            out["experts_cached"] = f"{self.experts['slots']} of {self.experts['experts']} per layer"
+            out["expert_hit_rate"] = cache_stats(self.experts["caches"])["hit_rate"]
+        return out
 
     def count_tokens(self, text: str) -> int:
         return len(self.tokenizer.encode(text, add_special_tokens=False))
@@ -506,6 +542,9 @@ class MlxSession:
         if self.prefetcher is not None:
             self.prefetcher.close()
             self.prefetcher = None
+        if self.experts is not None:
+            self.experts["reader"].close()
+            self.experts = None
         self.model = None
         self.draft_model = None
         mx.clear_cache()

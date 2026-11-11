@@ -574,6 +574,7 @@ function renderStrip(chat) {
   strip.hidden = false;
   $("cells").replaceChildren(...Array.from({ length: total }, (_, i) => el("i", { class: i < chat.in_memory ? "in" : null })));
   const parts = [chat.on_disk ? `${chat.in_memory} of ${total} layers in memory, ${chat.on_disk} read from the SSD for every word` : `All ${total} layers in memory`];
+  if (chat.experts_cached) parts.push(`experts: ${chat.experts_cached} cached, the rest read from the SSD when a word needs them`);
   parts.push(`runs on ${chat.backend}`);
   if (chat.draft) parts.push(`${chat.draft.split("/").pop()} guesses ahead`);
   $("strip-text").textContent = parts.join("; ") + ".";

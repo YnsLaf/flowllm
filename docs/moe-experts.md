@@ -1,0 +1,120 @@
+# A 30B mixture-of-experts model on 16 GB: the expert cache
+
+Qwen3-30B-A3B is about as large on disk as Qwen2.5-32B: 17.2 GB as an MLX
+4-bit folder, against 16 GB of RAM. But it is a mixture-of-experts model.
+Each of its 48 layers has 128 small feed-forward experts, and a router picks
+8 of them for each token. A token runs about 3B of the 30B parameters.
+
+The dense 32B has to read every weight for every token, so streaming it is
+bound by the SSD (about 1 tok/s, see [mlx-streaming.md](mlx-streaming.md)).
+The MoE model only needs the experts the router picked, and the same experts
+come back token after token. That is what this engine uses.
+
+## How it works
+
+`flowllm/backends/mlx_experts.py`, used by `MlxSession` for any MLX model
+whose experts are stacked in `switch_mlp` tensors and that does not fit:
+
+1. Everything except the experts stays in memory: attention, norms, the
+   router, embeddings and the output head. For Qwen3-30B-A3B that is under
+   1 GB.
+2. Each MoE layer gets a fixed cache of expert slots on the GPU, all the same
+   size, allocated once. One expert is 2.53 MB (three projections with their
+   scales and biases).
+3. When a layer runs, its router's choice is evaluated first. The chosen
+   experts that are not cached are read from the SSD straight into free
+   slots, past the page cache, eight reads in parallel. The least recently
+   used expert gives up its slot.
+4. mlx-lm's own `SwitchGLU` then runs on the slots, with expert ids
+   replaced by slot ids. When one call needs more experts than there are
+   slots, as a prompt does, the experts go through in groups that fit and the
+   outputs are summed.
+
+The cache fills from use. All memory left after a 3 GB reserve goes to it,
+counting the file cache macOS can give back. Right after a llama.cpp run,
+counting only psutil's "available" left 23 slots per layer and 8.4 to 11.2
+tok/s; counting the file cache too gave 53 slots, at normal pressure. A
+minute later psutil reported 8.5 GB while vm_stat showed 4.1 GB free plus
+6.4 GB of file pages.
+
+Correctness: `tests/test_mlx_experts.py` builds a small random Qwen3-MoE
+model, and checks that the logits for a prompt and four single tokens match
+the fully loaded model with 16, 6 and 2 slots per layer. With 2 slots every
+call goes through the grouped path and evicts.
+
+## Measured
+
+MacBook Air M5, 16 GB, macOS 27.0.1, `mlx-community/Qwen3-30B-A3B-Instruct-2507-4bit`,
+temperature 0.7, top-p 0.9, decode rate after the first token. Four chat
+prompts: a short English explanation (stops at about 55 tokens), a German
+explanation and a Python function (256 tokens each), and the first prompt
+again.
+
+How much memory the cache gets is what matters:
+
+| reserve | slots per layer | decode hit rate | tok/s (3 prompts, 64 tokens) | peak MLX memory |
+|---:|---:|---:|---|---:|
+| 6.5 GB | 17 | 0.59 to 0.68 | 7.4 / 8.9 / 7.8 | 2.86 GB |
+| 4.5 GB | 32 | 0.73 to 0.83 | 12.6 / 13.3 / 10.0 | 4.64 GB |
+| 3.5 GB | 39 | 0.78 to 0.88 | 15.1 / 16.2 / 11.3 | 5.47 GB |
+| 2.5 GB | 51 | 0.87 to 0.94 | 19.3 / 20.9 / 14.7 | 6.90 GB |
+
+Every run stayed at normal memory pressure with no swap growth, under a
+guard that stops the run at critical pressure or 3 GB of new swap. With
+Chrome and another model open, only 6.3 GB was available and the same
+engine ran at 6.5 to 8.4 tok/s with the minimum of 16 slots.
+
+The same four prompts through `MlxSession` (3 GB reserve, 53 slots) and,
+right before it, through llama.cpp on the CPU with the Q4_K_M GGUF of the
+same model (18.56 GB, `-ngl 0 --no-repack -t 10`, the file mapped, as
+TinyGiant measured its baseline):
+
+| prompt | flowllm tok/s | first token | llama.cpp tok/s | llama.cpp prompt |
+|---|---:|---:|---:|---:|
+| transformer, short | **20.6** | 2.1 s | 15.6 | 4.3 s |
+| German, 256 tokens | **25.7** | 1.2 s | 23.2 | 4.6 s |
+| Python, 256 tokens | **16.1** | 1.1 s | 13.1 | 3.7 s |
+| transformer, again | **18.1** | 1.2 s | 16.1 | 4.1 s |
+
+flowllm is 11 to 32 % faster per token and reaches the first token about
+three times sooner. llama.cpp is close because macOS keeps the experts it
+uses in the page cache by itself; llama.cpp's own `llama-bench` (random
+tokens, 64 generated) gave 16.9 ± 1.0 tok/s at 10 threads and 10.4 ± 2.6 at
+the default 4. The CPU repack had to be off: with it, swap grew by 3 GB
+within 30 s and the guard stopped the run. llama.cpp on the GPU and Ollama
+were not run: the file is larger than the Metal limit (12.7 GB), and the
+same setup with the 32B ran macOS out of memory.
+
+Code needs other experts than chat: the Python prompt has the lowest hit
+rate and speed in every run.
+
+## Other projects
+
+Two projects were named as comparisons:
+
+- **TinyGiant** ([github.com/jerryjokesalot/tinygiant](https://github.com/jerryjokesalot/tinygiant))
+  runs the same model family (Qwen3-30B-A3B, Q4_K_M GGUF) on the CPU with a
+  re-laid-out expert file, a calibrated hot set of experts pinned in RAM and
+  fused Q4×Q8 kernels. Its README reports 2.68 tok/s on an M1 with 16 GB
+  (llama.cpp CPU 1.06 there) and 4.83 to 5.08 on an M3 with 16 GB. Those
+  are different Macs, so they are not compared with the table above. What
+  was taken from it: keep everything but the experts resident, and cache the
+  experts that are used. What is different here: the GPU instead of the CPU,
+  mlx-lm's kernels, and a cache that fills from use instead of a calibration
+  pass.
+- **VeloxQuant-MLX** ([pypi.org/project/VeloxQuant-MLX](https://pypi.org/project/VeloxQuant-MLX/))
+  compresses the KV cache of mlx-lm models to fit longer contexts. Its own
+  tables show decode speed equal to or below plain fp16, and no tok/s figure
+  of 4.2 appears on its pages (there is a kernel speedup of "1.2 to 4.2×").
+  The KV cache is not what limits flowllm on short chats, so nothing was
+  taken from it yet. It may matter for long conversations.
+
+## Not done yet
+
+- A draft model for the MoE model. Checking several guesses at once touches
+  more experts, so it is off by default until it is measured.
+- Reading the next layer's experts while the current one runs. The router of
+  the next layer needs this layer's output, so it would have to be a guess.
+- A smarter eviction rule than least recently used, or a pinned hot set like
+  TinyGiant's.
+- Heat: the runs above are a minute or two each.

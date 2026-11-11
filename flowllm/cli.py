@@ -431,10 +431,12 @@ def _chat_mlx(args, path: Path, out) -> int:
 
     session = MlxSession(path, draft=args.draft)
     info = session.info()
-    out.print(
-        f"[{ACCENT}]mlx[/]  {repo_name(path)}  layers {info['in_memory']} in memory, {info['on_disk']} streamed"
-        + (f"  draft {info['draft']}" if info.get("draft") else "")
+    where = (
+        f"experts {info['experts_cached']} cached"
+        if info.get("experts_cached")
+        else f"layers {info['in_memory']} in memory, {info['on_disk']} streamed"
     )
+    out.print(f"[{ACCENT}]mlx[/]  {repo_name(path)}  {where}" + (f"  draft {info['draft']}" if info.get("draft") else ""))
     out.print("[dim]/exit  /clear[/dim]\n")
     messages: list[dict] = []
     while True:
