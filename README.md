@@ -36,7 +36,7 @@
 
 How it works, the memory sweep, and the two projects it was compared with: [`docs/moe-experts.md`](docs/moe-experts.md).
 
-`flowllm tune` then measures the engine's switches on your Mac and keeps the fastest safe set. On the M5 it gave this model 1 GB more for its experts: **+15 %**, 21.35 to 24.61 tok/s, greedy, the defaults and the winner run back to back. How the search stays safe and correct: [`docs/tune.md`](docs/tune.md).
+`flowllm tune` then measures the engine's switches on your Mac and keeps the fastest safe set. On the M5 it gave this model 1 GB more for its experts: **+12 %**, 22.19 to 24.87 tok/s, greedy, in a final check that cancels the Mac warming up. It also tried two small draft models: both made this model slower (k = 2: 23.6 and 21.9 against 27.2 tok/s). How the search stays safe and correct: [`docs/tune.md`](docs/tune.md).
 
 A dense 32B model is larger than a 16 GB MacBook Air's whole memory. On flowllm's MLX engine it answers at **about one token per second**, fast enough to chat with:
 
