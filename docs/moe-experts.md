@@ -93,6 +93,105 @@ A draft model makes this model slower: Qwen3-0.6B and Qwen3-1.7B gave 14 to
 `flowllm tune`, see [tune.md](tune.md)). A token of this model is already
 cheap, so the draft stays off by default for MoE models.
 
+## The self-test row
+
+```bash
+flowllm selftest --big moe
+```
+
+runs the comparison as a report: flowllm's MLX engine with the settings
+`flowllm tune` kept, then llama.cpp on the CPU with the Q4_K_M GGUF
+(18.56 GB, downloaded once). Every engine gets the same chat prompt in
+Qwen's template, greedy, 64 tokens. llama.cpp uses all cores, answers once
+to warm the page cache, and the faster of two timed answers counts.
+
+On the M5 (2026-11-11, after `flowllm tune`):
+
+| | tok/s | first token |
+|---|---:|---:|
+| **flowllm, MLX, 75 experts per layer** | **30.88** | 0.47 s |
+| llama.cpp, CPU, 10 threads | 14.53 | 3.88 s |
+| Ollama | not run | |
+
+llama.cpp's speed depends on how much of the file is in the page cache:
+the same row gave 10.25, 10.44 and 15.24 tok/s in three earlier runs with
+one timed answer, which is why it now gets the faster of two.
+
+One run on the same Mac, from a terminal set to German, reported llama.cpp
+at 56.00 tok/s with no prompt time, for an answer that took 16.9 s. The
+next run kept llama.cpp's timing lines and showed why: its printf follows
+the locale and wrote `16,95 tokens per second`, and the parser read only
+the digits after the comma. llama.cpp now runs with `LC_ALL=C`, the parser
+reads decimal commas too, and a rate whose eval line counts fewer than four
+tokens or takes longer than the run itself is dropped. In that German run
+llama.cpp was really at 16.95 and 15.61 tok/s. Later self-tests: flowllm
+28.21 tok/s (first token 0.54 s) against llama.cpp 15.19 (3.98 s), and,
+with a German locale, 24.96 against 12.59 (4.46 s).
+
+### When the Mac has less free memory, llama.cpp can win
+
+Seven self-tests in a row on the same M5, from Younes' terminal, with the
+Mac's free memory going down between them (other apps, compressed memory):
+
+| run | flowllm tok/s | experts per layer | llama.cpp tok/s |
+|---:|---:|---:|---:|
+| 1 | 26.8 | 66 | (misread, see above) |
+| 2 | 23.1 | 58 | 16.95 (from the kept lines) |
+| 3 | 25.4 | 63 | 16.6 |
+| 4 | 23.1 | 58 | 17.4 |
+| 5 | 20.4 | 53 | 17.1 |
+| 6 | 13.1 | 33 | 15.0 |
+| 7 | 13.5 | 34 | 17.8 |
+
+llama.cpp stayed between 15 and 18. flowllm's speed follows its expert
+cache, which is sized from the memory free when the model loads; below
+about 45 experts per layer llama.cpp was faster. llama.cpp's cache is the
+page cache, which macOS grows and shrinks with free memory, and in these
+runs it kept up to 8 GB of the GGUF from the runs before.
+
+Two ideas for the small-cache case did not help (same free memory for both
+sides, order A, B, B, A):
+
+- **The page cache behind the expert cache** (reads without `F_NOCACHE`, so
+  an evicted expert might come back from RAM): 13.94 and 14.24 tok/s against
+  13.11 and 15.24 without, 38 experts per layer. No gain.
+- **Least frequently used instead of least recently used** eviction, the way
+  TinyGiant pins its hot experts: 18.17 and 17.57 against 19.12 and 18.91,
+  hit rate 0.850 against 0.855, 53 experts per layer. Slower.
+
+At 38 experts per layer, a quarter of the chosen experts miss, about 240 MB
+read per token, and each layer waits for its reads.
+
+- **Reading the next layer's experts ahead.** Each MoE layer asked the next
+  layer's router with its own input, rescaled from its RMS norm to the next
+  one's (`x * w_next / w_this`), and started reading the guessed experts
+  while the GPU computed. The guesses were good: 87 to 88 % of the experts
+  read ahead were then used, and the hit rate rose from 0.73 to 0.86 (35
+  experts per layer) and from 0.82 to 0.89 (47). It was still slower:
+  10.51 and 10.68 against 12.73 and 12.76 tok/s with 35 per layer, 13.55
+  and 13.13 against 16.49 and 16.53 with 47. Giving the guessed reads
+  threads of their own and waiting only for the experts a layer uses
+  changed nothing (10.58 and 10.74 against 12.64 and 12.69). The guess
+  alone, without reading, cost nothing (12.59 and 12.52 against 12.68 and
+  12.03). So the reads themselves cost: one in eight was not needed, and
+  they ran alongside the reads a layer was waiting for, while the GPU work
+  they could hide is only about half a millisecond per layer. The first
+  version also showed that refilling a slot before MLX had run the lazily
+  built computation of the previous token can corrupt the output, which
+  the logits test caught.
+
+At the end of the run, the self-test prints flowllm, llama.cpp and Ollama
+one under the other, with tokens per second, words per second (the words
+of each answer at its token rate) and the time to the first token.
+
+**Ollama is not run on a 16 GB Mac.** It loads the file in its own server
+process. With `num_gpu 0`, swap grew by 3.3, 3.2 and 4.2 GB within seconds
+of the load in three runs, and a watch on the self-test's side cannot stop a
+load inside Ollama's server in time. The row runs where RAM is at least 1.5
+times the file. Every compare row now runs under a memory watch that stops
+llama.cpp, and asks Ollama to unload, when swap grows by 1.5 GB or pressure
+turns critical.
+
 ## Other projects
 
 Two projects were named as comparisons:

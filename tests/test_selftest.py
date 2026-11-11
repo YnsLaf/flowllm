@@ -1,4 +1,5 @@
 import io
+import sys
 import zipfile
 from pathlib import Path
 
@@ -168,6 +169,160 @@ def test_the_7b_override_does_not_leak_into_the_14b_rows(monkeypatch, tmp_path):
     assert model.endswith("Qwen2.5-14B-Instruct-Q4_K_M.gguf")
     seven = selftest.Job("7b-llamacpp", selftest.LARGE, None, 16, external=selftest.GGUF_ENGINE)
     assert selftest.gguf_for(seven)[0] == "/somewhere/7b.gguf"
+
+
+def test_big_moe_runs_flowllm_mlx_against_both_tools_on_the_same_chat_prompt():
+    from flowllm import selftest
+
+    jobs = selftest.build_big_jobs(tokens=16, compare=True, gguf=True, size="moe")
+    assert [job.name for job in jobs] == ["moe-mlx", "llama.cpp-moe", "ollama-moe"]
+    assert jobs[0].external == selftest.MLX_ENGINE
+    assert all(selftest._kind(job) == "moe" and job.tokens == selftest.MOE_TOKENS for job in jobs)
+    assert [job.name for job in selftest.build_big_jobs(tokens=16, compare=False, gguf=True, size="moe")] == ["moe-mlx"]
+    # Both tools run on the CPU, without the repacked copy, greedy, on all cores.
+    assert selftest._cpu_only(jobs[1])
+    options = selftest._ollama_options(jobs[2])
+    assert options["num_gpu"] == 0 and options["temperature"] == 0 and options["num_thread"] >= 1
+    assert selftest._ollama_prompt(jobs[2]) == {"prompt": selftest.MOE_CHAT, "raw": True, "warm": True}
+    assert selftest.MOE_CHAT.endswith("<|im_start|>assistant\n") and selftest.PROMPT in selftest.MOE_CHAT
+
+
+def test_a_llama_eval_line_must_fit_its_own_run():
+    from flowllm import selftest
+
+    line = "common_perf_print:        eval time =    3225.92 ms /    50 runs   (   64.52 ms per token,    15.50 tokens per second)\n"
+    prompt = "common_perf_print: prompt eval time =    4188.90 ms /    19 tokens (  220.47 ms per token,     4.54 tokens per second)\n"
+    assert selftest.plausible_llama_eval(prompt + line, elapsed=17.0)
+    # Longer than the whole run, or one token: not a decode rate.
+    assert not selftest.plausible_llama_eval(prompt + line, elapsed=3.0)
+    assert not selftest.plausible_llama_eval("eval time =      17.86 ms /     1 runs   (   17.86 ms per token,    56.00 tokens per second)", 17.0)
+    assert not selftest.plausible_llama_eval(prompt, elapsed=17.0)
+
+
+def test_llama_timings_with_decimal_commas_are_read_whole():
+    from flowllm import selftest
+
+    # From a self-test in a German terminal.
+    log = (
+        "common_perf_print: prompt eval time =    4084,24 ms /    20 tokens (  204,21 ms per token,     4,90 tokens per second)\n"
+        "common_perf_print:        eval time =    2890,95 ms /    49 runs   (   59,00 ms per token,    16,95 tokens per second)\n"
+    )
+    tok_s, ttft = selftest.parse_llama_timings(log)
+    assert tok_s == 16.95
+    assert abs(ttft - 4.08424) < 1e-9
+    assert selftest.plausible_llama_eval(log, elapsed=17.15)
+    assert selftest.parse_llama_timings(log.replace(",", "."))[0] == 16.95
+
+
+def test_the_comparison_lists_flowllm_then_llama_then_ollama_with_words_per_second(tmp_path):
+    from flowllm import selftest
+
+    steps = [
+        {"name": "mps-check", "status": "skipped"},
+        {"name": "compare ollama-moe", "status": "skipped", "reason": "not run: Ollama loads ... long", "short": "not run: swaps"},
+        {"name": "compare llama.cpp-moe", "status": "ok", "bench": {"tokens_per_second": 15.0, "ttft_seconds": 4.0, "words_per_second": 11.25}},
+        {"name": "bench moe-mlx", "status": "ok", "bench": {"tokens_per_second": 30.0, "ttft_seconds": 0.5, "words_per_second": 22.5}},
+    ]
+    rows = selftest.versus_rows(steps)
+    assert [row["engine"] for row in rows] == ["flowllm", "llama.cpp", "Ollama"]
+    assert rows[1]["flowllm_faster"] == 2.0
+    assert rows[2]["note"].startswith("not run")
+    out = Console(file=io.StringIO(), width=120)
+    selftest._print_versus(out, steps)
+    text = out.file.getvalue()
+    assert text.index("flowllm") < text.index("llama.cpp") < text.index("Ollama")
+    assert "22.5" in text and "2.0× faster" in text
+    summary = selftest.write_summary(tmp_path, {"big": "moe", "steps": steps}).read_text(encoding="utf-8")
+    assert "| flowllm | 22.5 | 30.0 | 0.50 s |" in summary
+
+
+def test_words_per_second_scales_the_token_rate_by_the_answer():
+    from flowllm import selftest
+
+    assert selftest.words_per_second(20.0, 30, 40) == 15.0
+    assert selftest.words_per_second(None, 30, 40) is None
+    assert selftest.llama_eval_tokens("eval time =    3225.92 ms /    50 runs   (   64.52 ms per token,    15.50 tokens per second)") == 50
+
+
+def test_llama_runs_with_a_decimal_point_locale():
+    from flowllm import selftest
+
+    out, _err = selftest._capture_split([sys.executable, "-c", "import os; print(os.environ.get('LC_ALL'))"], timeout=30)
+    assert out.strip() == "C"
+
+
+def test_ollama_skips_the_moe_row_where_it_swapped():
+    from flowllm import selftest
+
+    jobs = selftest.build_big_jobs(tokens=16, compare=True, gguf=True, size="moe")
+    ollama = jobs[2]
+    assert "swap grew" in selftest._ollama_unsafe(ollama, total_ram=16 * 2**30)
+    assert selftest._ollama_unsafe(ollama, total_ram=64 * 2**30) is None
+    big = selftest.build_big_jobs(tokens=16, compare=True, gguf=True, size="32b")[-1]
+    assert selftest._ollama_unsafe(big, total_ram=16 * 2**30) is None
+
+
+def test_a_compare_row_that_swaps_is_stopped_and_reported():
+    import threading
+
+    from flowllm import selftest
+
+    readings = iter([(1 * 2**30, 1), (1 * 2**30, 1), (2 * 2**30, 2), (3 * 2**30, 2)])
+    stopped = threading.Event()
+
+    def read():
+        return next(readings, (3 * 2**30, 2))
+
+    def work():
+        # The row's own work: it ends when the watch stops what it started.
+        stopped.wait(5)
+        return {"status": "failed", "reason": "ollama /api/generate failed (connection reset)"}
+
+    watch = selftest.MemoryWatch(swap_limit=int(1.5 * 2**30), interval=0.01, read=read, stop=stopped.set)
+    result = selftest._watched(work, watch)
+    assert stopped.is_set()
+    assert result["status"] == "stopped"
+    assert "swap +2.0 GB" in result["reason"]
+
+
+def test_a_quiet_compare_row_keeps_its_result():
+    from flowllm import selftest
+
+    watch = selftest.MemoryWatch(interval=0.01, read=lambda: (2**30, 1), stop=lambda: None)
+    assert selftest._watched(lambda: {"status": "ok", "bench": {"tokens_per_second": 10.4}}, watch)["status"] == "ok"
+
+
+def test_capture_split_keeps_stdout_and_stderr_apart_and_forgets_the_child():
+    from flowllm import selftest
+
+    out, err = selftest._capture_split([sys.executable, "-c", "import sys; print('answer'); print('log', file=sys.stderr)"], timeout=30)
+    assert out.strip() == "answer" and err.strip() == "log"
+    assert not selftest._RUNNING
+
+
+def test_the_moe_mlx_row_uses_the_tuned_settings(tmp_path, monkeypatch):
+    from flowllm import selftest
+    from flowllm.backends import mlx_stream, mlx_tune
+
+    model = tmp_path / "models--mlx-community--Qwen3-30B-A3B-Instruct-2507-4bit" / "snapshots" / "abc"
+    model.mkdir(parents=True)
+    monkeypatch.setattr(mlx_stream, "scan_mlx", lambda *a, **k: [model])
+    monkeypatch.setattr(mlx_stream, "available_memory", lambda _moe: 10 * 1024**3)
+    monkeypatch.setattr(mlx_tune, "load_tuned", lambda _path: {"knobs": {"reserve_gb": 2.0, "workers": 8, "draft": None, "draft_k": 0}})
+    seen = {}
+
+    def runner(path, knobs, prompts, tokens, *, available_bytes):
+        seen.update(path=path, knobs=knobs, prompts=prompts, tokens=tokens)
+        trial = mlx_tune.Trial(knobs, tokens_per_second=24.0, ttft_seconds=1.1, text="A layer ...")
+        trial.detail = {"slots": "68 of 128 per layer"}
+        return trial
+
+    job = selftest.build_big_jobs(tokens=16, compare=False, gguf=False, size="moe")[0]
+    result = selftest._bench_mlx(job, repeats=3, runner=runner)
+    assert seen["path"] == model and seen["knobs"] == mlx_tune.Knobs(2.0, 8)
+    assert seen["prompts"] == (selftest.PROMPT,) * 3 and seen["tokens"] == selftest.MOE_TOKENS
+    assert result["status"] == "ok" and result["bench"]["tokens_per_second"] == 24.0
+    assert result["note"].startswith("tuned: reserve 2 GB")
 
 
 def test_big_32b_uses_its_own_file_and_fewer_tokens():
