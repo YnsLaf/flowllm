@@ -93,6 +93,8 @@
 <section id="models">
   <h2>Ready to run (flowllm engine)</h2>
   <div class="card"><table id="prepared"></table></div>
+  <h2>MLX models (Apple GPU, streamed from the SSD when larger than memory)</h2>
+  <div class="card"><table id="mlx"></table></div>
   <h2>GGUF models (llama.cpp engine)</h2>
   <div class="card">
     <table id="gguf"></table>
@@ -355,7 +357,12 @@ async function loadModels() {
   const select = $("chat-model");
   const previous = select.value;
   select.replaceChildren();
-  if (!data.prepared.length && !data.gguf.length) select.append(el("option", { value: "" }, "no model yet (Models tab)"));
+  if (!data.prepared.length && !data.gguf.length && !(data.mlx || []).length) select.append(el("option", { value: "" }, "no model yet (Models tab)"));
+  if ((data.mlx || []).length) {
+    const group = el("optgroup", { label: "MLX (fastest for models larger than memory)" });
+    for (const m of data.mlx) group.append(el("option", { value: m.path }, `${m.name} · ${gb(m.size_bytes)}`));
+    select.append(group);
+  }
   if (data.gguf.length) {
     const group = el("optgroup", { label: "llama.cpp (GGUF)" + (data.llamacpp ? "" : " - not installed") });
     for (const m of data.gguf) group.append(el("option", { value: m.path }, `${m.name} · ${m.origin} · ${gb(m.size_bytes)}`));
@@ -378,6 +385,11 @@ async function loadModels() {
     el("td", {}, el("button", { class: "plain", onclick: () => chatWith(m.path) }, "Chat")),
   ]), "Nothing prepared yet. Download one below.");
 
+  table("mlx", ["Model", "Size", ""], (data.mlx || []).map((m) => [
+    el("td", {}, m.name, el("div", { class: "muted small" }, m.path)),
+    el("td", { class: "num" }, gb(m.size_bytes)),
+    el("td", {}, el("button", { class: "plain", onclick: () => chatWith(m.path) }, "Chat")),
+  ]), "No MLX model found. mlx-community models from Hugging Face show up here.");
   table("gguf", ["Model", "From", "Size", ""], data.gguf.map((m) => [
     el("td", {}, m.name, el("div", { class: "muted small" }, m.path)),
     el("td", {}, el("span", { class: "pill" }, m.origin)),
