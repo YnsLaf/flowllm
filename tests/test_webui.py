@@ -247,3 +247,131 @@ def test_other_hosts_and_origins_are_refused(served):
     with pytest.raises(urllib.error.HTTPError) as caught:
         urllib.request.urlopen(request, timeout=10)
     assert caught.value.code == 415
+
+
+# -- hub: search, sizes, pull, delete -----------------------------------------
+class _Sibling:
+    def __init__(self, name, size):
+        self.rfilename, self.size = name, size
+
+
+class _Model:
+    def __init__(self, repo, tags, files=(), pipeline="text-generation"):
+        self.id, self.tags, self.pipeline_tag = repo, tags, pipeline
+        self.downloads, self.likes = 1200, 7
+        self.siblings = [_Sibling(name, size) for name, size in files]
+
+
+class _FakeHub:
+    def __init__(self):
+        self.calls = []
+
+    def list_models(self, **kwargs):
+        self.calls.append(kwargs)
+        return [_Model("mlx-community/Tiny-4bit", ["mlx"]), _Model("someone/Tiny-GGUF", ["gguf"])]
+
+    def model_info(self, repo, files_metadata=False):
+        return _Model(repo, ["gguf"], [
+            ("tiny-Q8_0.gguf", 900), ("tiny-Q4_K_M.gguf", 500), ("README.md", 10),
+            ("big-00001-of-00002.gguf", 700), ("big-00002-of-00002.gguf", 700),
+        ])
+
+
+def test_search_asks_the_hub_for_the_format_and_summarises():
+    from flowllm.webui import hub
+
+    api = _FakeHub()
+    results = hub.search("  tiny ", "mlx", api=api)
+    assert api.calls[0]["search"] == "tiny" and api.calls[0]["filter"] == "mlx" and api.calls[0]["sort"] == "downloads"
+    assert [r["kind"] for r in results] == ["mlx", "gguf"]
+    assert results[0] == {"repo": "mlx-community/Tiny-4bit", "downloads": 1200, "likes": 7, "pipeline": "text-generation", "kind": "mlx"}
+    assert hub.search("", "mlx", api=api) == []
+    hub.search("tiny", "all", api=api)
+    assert api.calls[-1]["filter"] is None
+    with pytest.raises(ValueError):
+        hub.search("tiny", "exe", api=api)
+
+
+def test_repo_details_list_loadable_gguf_files_smallest_first():
+    from flowllm.webui import hub
+
+    details = hub.repo_details("someone/Tiny-GGUF", api=_FakeHub())
+    assert details["kind"] == "gguf"
+    assert [f["file"] for f in details["gguf_files"]] == ["tiny-Q4_K_M.gguf", "big-00001-of-00002.gguf", "tiny-Q8_0.gguf"]
+    assert details["total_bytes"] == 2810
+    with pytest.raises(ValueError):
+        hub.repo_details("../etc", api=_FakeHub())
+
+
+def test_pull_arguments_are_validated():
+    from flowllm.webui import hub
+
+    assert hub.pull_args("mlx-community/Tiny-4bit", None) == ["pull", "mlx-community/Tiny-4bit", "--no-banner"]
+    assert hub.pull_args("someone/Tiny-GGUF", "tiny-Q4_K_M.gguf")[-2:] == ["--file", "tiny-Q4_K_M.gguf"]
+    for repo, name in (("nope", None), ("a/b", "../x.gguf"), ("a/b", "weights.bin"), ("a/b", "dir/x.gguf")):
+        with pytest.raises(ValueError):
+            hub.pull_args(repo, name)
+
+
+def test_only_hub_repos_and_listed_prepared_folders_can_be_removed(tmp_path):
+    from flowllm.webui import hub
+
+    cache = tmp_path / "hub"
+    snapshot = cache / "models--mlx-community--Tiny-4bit" / "snapshots" / "abc"
+    snapshot.mkdir(parents=True)
+    (snapshot / "model.safetensors").write_bytes(b"12345")
+    assert hub.removable_root(str(snapshot), [], hub=cache) == (cache / "models--mlx-community--Tiny-4bit").resolve()
+    assert hub.removable_root(str(snapshot / "model.safetensors"), [], hub=cache).name == "models--mlx-community--Tiny-4bit"
+    outside = tmp_path / "ollama" / "blobs" / "sha256-1"
+    outside.parent.mkdir(parents=True)
+    outside.write_bytes(b"x")
+    for bad in (str(outside), str(cache), str(tmp_path), "/"):
+        with pytest.raises(ValueError):
+            hub.removable_root(bad, [], hub=cache)
+    assert hub.remove(cache / "models--mlx-community--Tiny-4bit") == 5
+    assert not snapshot.exists()
+
+
+def test_delete_endpoint_removes_a_listed_prepared_model(served):
+    base, app, prepared = served
+    status, error = _call(base, "/api/models/delete", {"path": "/etc"})
+    assert status == 400 and prepared.exists()
+    status, done = _call(base, "/api/models/delete", {"path": str(prepared)})
+    assert status == 200 and done["freed_bytes"] > 0
+    assert not prepared.exists()
+
+
+def test_stop_ends_an_answer_early(served):
+    base, app, prepared = served
+
+    class _Slow(_FakeEngine):
+        def stream(self, messages, max_new_tokens, temperature, top_p):
+            for index in range(200):
+                time.sleep(0.01)
+                yield f"w{index} "
+
+    app.chat = ChatSession(factory=_Slow)
+    app.chat.load(str(prepared), app.settings)
+    for _ in range(100):
+        if app.chat.state == "ready":
+            break
+        time.sleep(0.02)
+    assert _call(base, "/api/chat/stop", {})[1] == {"stopped": False}
+    result = {}
+    worker = threading.Thread(target=lambda: result.update(text=_call(base, "/api/chat/send", {"messages": [{"role": "user", "content": "hi"}]})[1]))
+    worker.start()
+    time.sleep(0.15)
+    assert _call(base, "/api/chat/stop", {})[1] == {"stopped": True}
+    worker.join(timeout=5)
+    assert 0 < len(result["text"].split()) < 200
+
+
+def test_search_route_reports_network_trouble(served, monkeypatch):
+    base, _app, _prepared = served
+
+    def offline(query, kind="mlx", limit=24, api=None):
+        raise OSError("no route to host")
+
+    monkeypatch.setattr("flowllm.webui.hub.search", offline)
+    status, error = _call(base, "/api/search?q=qwen&kind=mlx")
+    assert status == 502 and "Hugging Face" in error["error"]
