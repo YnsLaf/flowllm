@@ -1,0 +1,89 @@
+{
+  "about": "Three checks on the 30B MoE comparison, measured 2026-11-11 on the MacBook Air M5, 16 GB, macOS 27.0.1, with scripts/moe_checks. Copied from their JSON output, not typed.",
+  "gpu_layers": {
+    "note": "llama.cpp, Q4_K_M (18.56 GB), the self-test's prompt, greedy, 64 tokens, warm-up plus two timed answers, faster counts. -ngl 16 reached critical memory pressure and was stopped by the guard.",
+    "rows": [
+      {
+        "ngl": 0,
+        "safe": true,
+        "tokens_per_second": 14.41,
+        "ttft_seconds": 5.1076999999999995
+      },
+      {
+        "ngl": 8,
+        "safe": true,
+        "tokens_per_second": 2.78,
+        "ttft_seconds": 6.424189999999999
+      },
+      {
+        "ngl": 16,
+        "safe": false,
+        "tokens_per_second": null,
+        "ttft_seconds": null,
+        "stopped": "critical memory pressure"
+      }
+    ]
+  },
+  "same_size": {
+    "note": "Back to back: flowllm (MLX 4-bit, 17.18 GB, tuned, 3 answers after a warm-up) and llama.cpp CPU with Q4_0 (17.38 GB).",
+    "flowllm": {
+      "tokens_per_second": 25.682,
+      "ttft_seconds": 0.621,
+      "experts": "66 of 128 per layer",
+      "free_gb": 10.75
+    },
+    "llama_cpp_q4_0": {
+      "tokens_per_second": 16.58,
+      "ttft_seconds": 3.94181
+    }
+  },
+  "sustained": {
+    "note": "Five minutes of non-stop generation each, end token ignored, greedy, essay prompt; words per 30-second window from the streamed text, counted the same way for both. flowllm first, then 180 s idle, then llama.cpp CPU with Q4_0.",
+    "window_seconds": 30,
+    "flowllm": {
+      "words_per_second": [
+        19.43,
+        16.53,
+        16.53,
+        13.23,
+        11.87,
+        11.57,
+        11.4,
+        15.13,
+        12.47,
+        12.63
+      ],
+      "tokens_per_second": [
+        26.43,
+        24.97,
+        23.73,
+        20.63,
+        19.47,
+        18.93,
+        19.13,
+        20.3,
+        19.23,
+        19.17
+      ],
+      "tokens": 6361,
+      "experts": "65 of 128 per layer",
+      "hit_rate": 0.9638,
+      "first_token_seconds": 2.36
+    },
+    "llama_cpp_q4_0": {
+      "words_per_second": [
+        14.9,
+        11.13,
+        10.07,
+        8.23,
+        5.93,
+        5.27,
+        5.63,
+        5.37,
+        5.57,
+        4.27
+      ],
+      "first_output_seconds_including_load": 16.55
+    }
+  }
+}
