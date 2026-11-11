@@ -3,7 +3,7 @@
 import torch
 
 from flowllm.mps_gemv import can_expand, decide, generation_cases, matches
-from flowllm.planner import parse_vm_stat
+from flowllm.planner import parse_vm_stat, vm_stat_bytes
 from flowllm.selftest import ollama_metrics, parse_llama_timings
 
 
@@ -89,6 +89,17 @@ Pages wired down:                         99999.
 """
     assert parse_vm_stat(text) == 16384 * 3000
     assert parse_vm_stat("not vm_stat") == 0
+
+
+def test_vm_stat_reads_file_backed_pages_by_their_own_label():
+    text = """Mach Virtual Memory Statistics: (page size of 16384 bytes)
+Pages free:                               1000.
+Pages active:                             7000.
+File-backed pages:                        4000.
+Anonymous pages:                          3000.
+"""
+    assert vm_stat_bytes(text, ("Pages free", "File-backed pages")) == 16384 * 5000
+    assert vm_stat_bytes(text, ("Pages speculative",)) == 0
 
 
 def test_ollama_metrics_use_the_http_durations():

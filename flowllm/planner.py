@@ -134,33 +134,50 @@ def unified_pin_budget(total: int, available: int, reclaimable: int = 0) -> int:
     return max(0, usable - UNIFIED_HEADROOM)
 
 
-def parse_vm_stat(text: str) -> int:
-    """Bytes in free + inactive pages. ``0`` when the text is not vm_stat."""
+def vm_stat_bytes(text: str, labels: tuple[str, ...]) -> int:
+    """Bytes in the vm_stat lines named by ``labels``. ``0`` when none is there."""
     page = 4096
     match = re.search(r"page size of (\d+)", text or "")
     if match:
         page = int(match.group(1))
     total = 0
     found = False
-    for name in ("free", "inactive"):
-        hit = re.search(rf"Pages {name}:\s+(\d+)", text or "")
+    for label in labels:
+        hit = re.search(rf"^{re.escape(label)}:\s+(\d+)", text or "", re.MULTILINE)
         if hit:
             found = True
             total += int(hit.group(1))
-    if not found:
-        return 0
-    return page * total
+    return page * total if found else 0
+
+
+def parse_vm_stat(text: str) -> int:
+    """Bytes in free + inactive pages. ``0`` when the text is not vm_stat."""
+    return vm_stat_bytes(text, ("Pages free", "Pages inactive"))
+
+
+def _vm_stat() -> str:
+    if sys.platform != "darwin":
+        return ""
+    try:
+        return subprocess.check_output(["vm_stat"], text=True, timeout=2)
+    except (OSError, subprocess.SubprocessError):
+        return ""
 
 
 def reclaimable_bytes() -> int:
     """macOS inactive memory. ``0`` on Linux and when vm_stat cannot be read."""
-    if sys.platform != "darwin":
-        return 0
-    try:
-        out = subprocess.check_output(["vm_stat"], text=True, timeout=2)
-    except (OSError, subprocess.SubprocessError):
-        return 0
-    return parse_vm_stat(out)
+    return parse_vm_stat(_vm_stat())
+
+
+def free_or_file_cache_bytes() -> int:
+    """macOS free pages plus pages that only cache files. ``0`` off macOS.
+
+    After a big file was read through mmap, such as a GGUF model, much of it
+    stays as file cache that psutil's "available" leaves out. Measured on the
+    M5 after a llama.cpp run: psutil 8.5 GB, vm_stat 4.1 GB free plus 6.4 GB
+    of file pages. macOS drops clean file pages when memory is asked for.
+    """
+    return vm_stat_bytes(_vm_stat(), ("Pages free", "File-backed pages"))
 
 
 def budgets_for(
