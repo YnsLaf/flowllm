@@ -514,7 +514,11 @@ def _plot(payload: dict, path: Path):
     )
     fig, axes = plt.subplots(1, 3, figsize=(13.4, 4.15))
     for axis, (key, title, scale) in zip(axes, metrics):
-        values = [row[key] / (1024**3) if scale else row[key] for row in rows]
+        # A row without a value (no peak RSS from llama.cpp or the MLX
+        # child process) gets no bar, not a bar at zero.
+        values = [
+            float("nan") if row.get(key) is None else row[key] / (1024**3) if scale else row[key] for row in rows
+        ]
         yerr = None
         std_key = "peak_rss_bytes_std" if scale else key + "_std"
         if any(row.get(std_key) for row in rows):
@@ -531,6 +535,8 @@ def _plot(payload: dict, path: Path):
         axis.grid(axis="y", alpha=0.25)
         axis.set_axisbelow(True)
         for bar, value in zip(bars, values):
+            if value != value:  # nan: no value for this row
+                continue
             axis.annotate(
                 f"{value:.2f}",
                 xy=(bar.get_x() + bar.get_width() / 2, bar.get_height()),
@@ -541,7 +547,8 @@ def _plot(payload: dict, path: Path):
                 fontsize=8,
                 color="#1d2a30",
             )
-        ymax = max(values) if values else 1
+        known = [value for value in values if value == value]
+        ymax = max(known) if known else 1
         axis.set_ylim(0, ymax * 1.18 if ymax else 1)
     fig.suptitle(
         f"{payload['model']}   ·   greedy   ·   {payload['max_new_tokens']} new tokens",

@@ -95,7 +95,9 @@ def _read_run(results: Path, entry: dict, marker: str) -> dict:
             "tokens_per_second": bench.get("tokens_per_second"),
             "tokens_per_second_std": bench.get("tokens_per_second_std"),
             "ttft_seconds": bench.get("ttft_seconds"),
+            "words_per_second": bench.get("words_per_second"),
             "peak_rss_bytes": bench.get("peak_rss_bytes"),
+            "reason": step.get("short") or step.get("reason"),
             # Every benchmark prompt asks what a transformer layer does.
             # "!!!!!!!!" or random tokens is a broken run, not a slow one.
             "correct_text": step.get("status") == "ok" and marker in text.lower(),
@@ -120,7 +122,8 @@ def draw() -> None:
         if data.get("milestones"):
             _hero(data["milestones"], theme, mode, OUT / f"hero_{mode}.png")
         for comparison in data.get("comparisons") or []:
-            _versus_big(comparison, theme, OUT / f"versus_{comparison['size']}_{mode}.png")
+            draw_one = _versus_moe if comparison["size"] == "moe" else _versus_big
+            draw_one(comparison, theme, OUT / f"versus_{comparison['size']}_{mode}.png")
     PAGE.write_text(_page(data, cpu), encoding="utf-8")
     print(f"wrote {PAGE.relative_to(ROOT)} and {len(list(OUT.glob('*.png')))} charts")
 
@@ -338,7 +341,61 @@ _BIG_TITLES = {
             "One GGUF for all three, greedy. About 9 GB was free, so it still fit: same kernels, same speed."),
     "32b": ("Qwen2.5-32B Q4_K_M (19.85 GB) on Apple M5, 16 GB: larger than RAM",
             "flowllm and llama.cpp in one run, 16 tokens. Ollama: defaults, one run the day before, 8 tokens."),
+    "moe": ("Qwen3-30B-A3B on Apple M5, 16 GB: larger than RAM",
+            "flowllm selftest --big moe: same chat prompt, greedy, 64 tokens, 11.6 GB free at the start."),
 }
+
+# The rows of each comparison: report step, label, whether it is flowllm.
+_BIG_STEPS = {
+    "moe": [
+        ("bench moe-mlx", "flowllm (MLX, expert cache)", True),
+        ("compare llama.cpp-moe", "llama.cpp (CPU, Q4_K_M)", False),
+        ("compare ollama-moe", "Ollama", False),
+    ],
+}
+
+
+def _big_steps(size: str) -> list[tuple[str, str, bool]]:
+    return _BIG_STEPS.get(size) or [
+        (f"bench {size}-llamacpp", "flowllm on llama.cpp", True),
+        (f"compare llama.cpp-{size}", "llama.cpp", False),
+        (f"compare ollama-{size}", "Ollama", False),
+    ]
+
+
+def _versus_moe(run, theme, path: Path) -> None:
+    """Words per second and time to the first token, side by side: two scales, two panels."""
+    import matplotlib.pyplot as plt
+
+    rows = [(label, run["rows"].get(step) or {}, mine) for step, label, mine in _big_steps("moe")]
+    fig, (left, right) = plt.subplots(1, 2, figsize=(10.0, 3.1), dpi=160, gridspec_kw={"wspace": 0.08})
+    panels = (
+        (left, "words per second (higher is better)", "words_per_second", "", 1),
+        (right, "first token after (lower is better)", "ttft_seconds", " s", 2),
+    )
+    for ax, heading, key, unit, digits in panels:
+        _style(fig, ax, theme)
+        ys = list(range(len(rows)))[::-1]
+        values = [row.get(key) if row.get("status") == "ok" else None for _label, row, _mine in rows]
+        top = max(value for value in values if value is not None)
+        for y, value, (_label, row, mine) in zip(ys, values, rows):
+            if value is None:
+                ax.text(top * 0.02, y, str(row.get("reason") or "not run"), va="center", fontsize=8.5, color=theme["muted"])
+                continue
+            ax.barh(y, value, color=theme["series"][0] if mine else theme["other"], height=0.62, zorder=3)
+            ax.text(value + top * 0.02, y, f"{value:.{digits}f}{unit}", va="center", fontsize=9, color=theme["text"])
+        ax.set_xlim(0, top * 1.25)
+        ax.set_ylim(-0.6, len(rows) - 0.4)
+        ax.grid(axis="y", visible=False)
+        ax.grid(axis="x", color=theme["grid"], linewidth=0.8)
+        ax.set_title(heading, loc="left", fontsize=9.5, color=theme["muted"])
+        ax.set_yticks(ys, [label for label, _row, _mine in rows] if ax is left else [])
+        ax.tick_params(axis="y", labelcolor=theme["text"], labelsize=9.5)
+    title, subtitle = _BIG_TITLES["moe"]
+    fig.suptitle(title, x=0.012, y=1.06, ha="left", fontsize=13, fontweight="bold", color=theme["text"])
+    fig.text(0.012, 0.965, subtitle, ha="left", fontsize=9, color=theme["muted"])
+    fig.savefig(path, facecolor=theme["surface"], bbox_inches="tight", pad_inches=0.25)
+    plt.close(fig)
 
 
 def _versus_big(run, theme, path: Path) -> None:
@@ -412,6 +469,8 @@ def _picture(name: str, alt: str) -> str:
 def _fmt(row: dict | None) -> str:
     if not row:
         return ""
+    if row.get("status") == "skipped":
+        return str(row.get("reason") or "not run")
     if row.get("status") != "ok":
         return "failed"
     value = row.get("tokens_per_second")
@@ -430,18 +489,28 @@ def _big_section(data) -> list[str]:
     lines: list[str] = []
     for run in data.get("comparisons") or []:
         size = run["size"]
-        table = ["| backend | tok/s | time to first token |", "|---|---|---|"]
-        for step, label in ((f"bench {size}-llamacpp", "flowllm on llama.cpp"), (f"compare llama.cpp-{size}", "llama.cpp"),
-                            (f"compare ollama-{size}", "Ollama")):
+        table = ["| backend | tok/s | words/s | time to first token |", "|---|---|---|---|"]
+        for step, label, _mine in _big_steps(size):
             row = run["rows"].get(step) or {}
             ttft = row.get("ttft_seconds")
-            table.append(f"| {label} | {_fmt(row)} | {'' if ttft is None else f'{ttft:.2f} s'} |")
+            words = row.get("words_per_second")
+            table.append(
+                f"| {label} | {_fmt(row)} | {'' if words is None else f'{words:.1f}'} | {'' if ttft is None else f'{ttft:.2f} s'} |"
+            )
         lines += [f"### {size.upper()}", "", _picture(f"versus_{size}", _BIG_TITLES[size][0]), "", *_BIG_TEXT[size], "",
                   f"Reports: {', '.join('`' + r + '`' for r in run['reports'])}.", "", *table, ""]
     return lines
 
 
 _BIG_TEXT = {
+    "moe": [
+        "A mixture-of-experts model: each token runs 8 of 128 experts per layer, about 3B of its 30B parameters.",
+        "flowllm keeps everything but the experts in memory and caches the experts that get used on the GPU (73 of",
+        "128 per layer in this run). llama.cpp maps the 18.56 GB GGUF and runs on all CPU cores; it gets a warm-up",
+        "answer and the faster of two timed ones. Ollama swapped by 3.2 to 4.2 GB within seconds of loading the file",
+        "in three earlier runs, so it is not run on a 16 GB Mac. With less free memory flowllm's cache is smaller:",
+        "with 34 experts per layer it ran at 13.5 tok/s against llama.cpp's 17.8 (see docs/moe-experts.md).",
+    ],
     "14b": [
         "The 14B file is 8.99 GB. About 9 GB of the 16 GB was free, so it still fit, and all three ran the same",
         "Metal kernels at the same speed. This is not the case flowllm is built for.",
