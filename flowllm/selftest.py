@@ -12,6 +12,7 @@ import os
 import platform
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -38,7 +39,15 @@ LARGE = "Qwen/Qwen2.5-7B-Instruct"
 # float16 prepare of 14B would download about 28 GB and hold it in RAM.
 HUGE = "Qwen/Qwen2.5-14B-Instruct"
 GIANT = "Qwen/Qwen2.5-32B-Instruct"
-BIG_MODELS = {"14b": HUGE, "32b": GIANT}
+# A mixture-of-experts model larger than RAM: flowllm's MLX expert cache
+# against llama.cpp and Ollama on the Q4_K_M GGUF of the same model.
+MOE = "Qwen/Qwen3-30B-A3B-Instruct-2507"
+MOE_MLX = "mlx-community/Qwen3-30B-A3B-Instruct-2507-4bit"
+BIG_MODELS = {"14b": HUGE, "32b": GIANT, "moe": MOE}
+# Its speed depends on which experts the text needs, so every engine gets
+# the same chat prompt, in Qwen's template, and enough tokens to see it.
+MOE_TOKENS = 64
+MOE_CHAT = "<|im_start|>user\n" + PROMPT + "<|im_end|>\n<|im_start|>assistant\n"
 # Download plus prepared copies. These are sizes, not measured runtimes.
 QUICK_DISK = 4 * 1024**3
 FULL_DISK = 30 * 1024**3
@@ -64,6 +73,13 @@ def build_big_jobs(tokens: int, compare: bool, gguf: bool, size: str = "14b") ->
     32B, so 16 tokens is already most of an hour for the whole run.
     """
     model = BIG_MODELS[size]
+    if size == "moe":
+        count = max(tokens, MOE_TOKENS)
+        jobs = [Job("moe-mlx", model, None, count, external=MLX_ENGINE)]
+        if compare:
+            jobs.append(Job("llama.cpp-moe", model, None, count, external="llama"))
+            jobs.append(Job("ollama-moe", model, None, count, external="ollama"))
+        return jobs
     count = min(tokens, 16)
     jobs = []
     if gguf:
@@ -305,7 +321,10 @@ def run_suite(
         if big:
             size = _big_size(big)
             _repo, _file, weight = _GGUF[size]
-            out.print(f"[{ACCENT}]plan[/]  larger than RAM: Qwen2.5-{size.upper()} Q4_K_M on flowllm (llama.cpp), llama.cpp, Ollama")
+            if size == "moe":
+                out.print(f"[{ACCENT}]plan[/]  larger than RAM: Qwen3-30B-A3B on flowllm (MLX, expert cache), llama.cpp and Ollama (Q4_K_M, CPU)")
+            else:
+                out.print(f"[{ACCENT}]plan[/]  larger than RAM: Qwen2.5-{size.upper()} Q4_K_M on flowllm (llama.cpp), llama.cpp, Ollama")
             out.print(f"[dim]{', '.join(job.name for job in jobs)}. {repeats} repeats, greedy. "
                       f"The {weight} GGUF is downloaded once if it is missing. Close large apps first.[/dim]")
         else:
@@ -334,9 +353,14 @@ def run_suite(
                 steps.append(_guard(f"bench {job.name}", lambda job=job: _bench_gguf(job, repeats, folder, bench_fn), log))
                 _save(folder, report, steps)
                 continue
+            if job.external == MLX_ENGINE:
+                work.idle()
+                steps.append(_guard(f"bench {job.name}", lambda job=job: _bench_mlx(job, repeats), log))
+                _save(folder, report, steps)
+                continue
             if job.external:
                 work.idle()
-                steps.append(_guard(f"compare {job.name}", lambda job=job: _compare(job), log))
+                steps.append(_guard(f"compare {job.name}", lambda job=job: _watched(lambda: _compare(job)), log))
                 _save(folder, report, steps)
                 continue
             if job.airllm:
@@ -812,14 +836,17 @@ _GGUF = {
     "32b": ("bartowski/Qwen2.5-32B-Instruct-GGUF", "Qwen2.5-32B-Instruct-Q4_K_M.gguf", "19.85 GB"),
     "0.5b": ("bartowski/Qwen2.5-0.5B-Instruct-GGUF", "Qwen2.5-0.5B-Instruct-Q4_K_M.gguf", "about 0.4 GB"),
     "7b": ("bartowski/Qwen2.5-7B-Instruct-GGUF", "Qwen2.5-7B-Instruct-Q4_K_M.gguf", "about 4.7 GB"),
+    "moe": ("unsloth/Qwen3-30B-A3B-Instruct-2507-GGUF", "Qwen3-30B-A3B-Instruct-2507-Q4_K_M.gguf", "18.56 GB"),
 }
 GGUF_ENGINE = "flowllm-llamacpp"
+MLX_ENGINE = "flowllm-mlx"
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 _OLLAMA = {
     "0.5b": ("qwen2.5:0.5b", "about 0.4 GB"),
     "7b": ("qwen2.5:7b", "about 4.7 GB"),
     "14b": ("qwen2.5:14b", "about 9 GB"),
     "32b": ("qwen2.5:32b", "about 20 GB"),
+    "moe": ("qwen3:30b-a3b-instruct-2507-q4_K_M", "about 19 GB"),
 }
 
 
@@ -836,12 +863,15 @@ def _compare(job: Job) -> dict:
         binary = shutil.which("ollama")
         if not binary:
             return {"status": "skipped", "reason": "ollama is not on PATH"}
+        unsafe = _ollama_unsafe(job)
+        if unsafe:
+            return {"status": "skipped", "reason": unsafe}
         tag, size = _OLLAMA[_kind(job)]
         if job.pull:
             tag = job.pull
         listed = _capture([binary, "list"], timeout=30) or ""
         if tag in listed:
-            return _run_ollama(binary, tag, job.tokens, _ollama_options(job))
+            return _run_ollama(binary, tag, job.tokens, _ollama_options(job), **_ollama_prompt(job))
         if _kind(job) in BIG_MODELS:
             return _ollama_from_gguf(binary, job)
         return _pull_and_run_ollama(binary, tag, size, job.tokens)
@@ -857,16 +887,35 @@ def _compare(job: Job) -> dict:
     # -no-cnv keeps it from waiting for chat input. The answer is on stdout
     # and the load log plus timings on stderr, so they are read apart.
     oneshot = shutil.which("llama-completion") or binary
+    moe = _kind(job) == "moe"
     command = [
-        oneshot, "-m", model, "-p", PROMPT, "-n", str(job.tokens),
+        oneshot, "-m", model, "-p", MOE_CHAT if moe else PROMPT, "-n", str(job.tokens),
         "--no-display-prompt", "--temp", "0", "-no-cnv",
     ] + (["-ngl", "0", "--no-repack"] if _cpu_only(job) else [])
-    answer, log = _capture_split(command, timeout=2400 if _cpu_only(job) else 600)
-    elapsed = time.perf_counter() - started
+    timed = 1
+    if moe:
+        # All cores: on the M5, llama-bench gave 16.9 tok/s with 10 threads
+        # and 10.4 with its default of 4. Its speed then depends on how much
+        # of the file is in the page cache: 10.3, 10.4 and 15.2 tok/s in
+        # three self-tests. One answer warms the cache, two are timed, and
+        # the faster one counts, so llama.cpp is not shown slower than it is.
+        command += ["-t", str(os.cpu_count() or 4)]
+        _capture_split(command, timeout=2400)
+        timed = 2
+    best = None
+    for _ in range(timed):
+        started = time.perf_counter()
+        answer, log = _capture_split(command, timeout=2400 if _cpu_only(job) else 600)
+        elapsed = time.perf_counter() - started
+        rate, first = parse_llama_timings(_strip_ansi(log))
+        if best is None or (rate or 0) > (best[2] or 0):
+            best = (answer, elapsed, rate, first)
+    answer, elapsed, tok_s, ttft = best
     text = answer.strip() or None
     clean = _strip_ansi(text or "")
-    tok_s, ttft = parse_llama_timings(_strip_ansi(log))
-    bench = shutil.which("llama-bench")
+    # llama-bench generates from random tokens. An MoE model's speed depends
+    # on which experts the text needs, so that row keeps the chat timing.
+    bench = None if moe else shutil.which("llama-bench")
     if bench:
         measured = _llama_bench(bench, model, job.tokens, cpu_only=_cpu_only(job))
         tok_s = measured[0] if measured[0] is not None else tok_s
@@ -888,7 +937,7 @@ def _compare(job: Job) -> dict:
 
 
 def _kind(job: Job) -> str:
-    return {GIANT: "32b", HUGE: "14b", LARGE: "7b"}.get(job.model_id, "0.5b")
+    return {MOE: "moe", GIANT: "32b", HUGE: "14b", LARGE: "7b"}.get(job.model_id, "0.5b")
 
 
 def _big_size(big: bool | str) -> str:
@@ -915,7 +964,7 @@ def _ollama_from_gguf(binary: str, job: Job) -> dict:
     if created is None:
         return {"status": "failed", "reason": f"ollama create from {model} failed"}
     try:
-        result = _run_ollama(binary, tag, job.tokens, _ollama_options(job))
+        result = _run_ollama(binary, tag, job.tokens, _ollama_options(job), **_ollama_prompt(job))
     finally:
         _capture([binary, "rm", tag], timeout=120)
     result["model"] = model
@@ -969,6 +1018,45 @@ def _bench_gguf(job: Job, repeats: int, folder: Path, bench_fn) -> dict:
     return {"status": "ok", "bench": bench, "pressure": pressure, "path": model}
 
 
+def _bench_mlx(job: Job, repeats: int, runner=None) -> dict:
+    """flowllm's MLX engine on the MoE model, with the settings `flowllm tune` kept.
+
+    It runs in its own process, watched for memory pressure, and answers
+    the same chat prompt ``repeats`` times after a warm-up, greedy.
+    """
+    from .backends import mlx_tune
+    from .backends.mlx_stream import available_memory, repo_name, scan_mlx
+
+    path = next((found for found in scan_mlx() if repo_name(found) == MOE_MLX), None)
+    if path is None:
+        from huggingface_hub import snapshot_download
+
+        path = Path(snapshot_download(MOE_MLX))
+    tuned = mlx_tune.load_tuned(path)
+    knobs = mlx_tune.Knobs(**tuned["knobs"]) if tuned else mlx_tune.defaults_for(path)
+    trial = (runner or mlx_tune.run_trial)(
+        path, knobs, (PROMPT,) * max(1, repeats), job.tokens, available_bytes=available_memory(True)
+    )
+    pressure = {"worst_level": trial.worst_pressure, "swap_growth_bytes": trial.swap_growth_bytes}
+    note = f"{'tuned' if tuned else 'defaults'}: {knobs.label()}"
+    if trial.detail.get("slots"):
+        note += f", experts {trial.detail['slots']}"
+    if trial.killed or trial.error:
+        return {"status": "failed", "reason": trial.killed or trial.error, "pressure": pressure, "note": note}
+    return {
+        "status": "ok",
+        "path": str(path),
+        "pressure": pressure,
+        "note": note,
+        "bench": {
+            "status": "ok",
+            "tokens_per_second": trial.tokens_per_second,
+            "ttft_seconds": trial.ttft_seconds,
+            "text": trial.text[:200],
+        },
+    }
+
+
 def _draft_for(model: str) -> str:
     """A small model with the same tokenizer: one on disk, else the 531 MB Qwen2.5-0.5B Q8_0."""
     from .backends.draft import DRAFT_SOURCE, find_draft
@@ -994,35 +1082,86 @@ def _cpu_only(job: Job) -> bool:
     """32B is larger than RAM. The tools' all-GPU default ran a 16 GB Mac out
     of memory (2026-11-10) and grew swap by 3.2 GB until the guard stopped it
     (2026-11-11), so they run on the CPU from the mapped file, without the
-    repacked copy: llama.cpp's fastest setting that finished, 0.0529 tok/s."""
-    return _kind(job) == "32b"
+    repacked copy: llama.cpp's fastest setting that finished, 0.0529 tok/s.
+    The MoE GGUF (18.56 GB) is also above the Metal limit; on the CPU with
+    the repacked copy, swap grew by 3 GB in 30 s."""
+    return _kind(job) in ("32b", "moe")
 
 
 def _ollama_options(job: Job) -> dict:
-    return {"num_gpu": 0} if _cpu_only(job) else {}
+    options = {"num_gpu": 0} if _cpu_only(job) else {}
+    if _kind(job) == "moe":
+        options.update(temperature=0, num_thread=os.cpu_count() or 4)
+    return options
 
 
-def _run_ollama(binary: str, tag: str, tokens: int, options: dict | None = None) -> dict:
+# Ollama loads the MoE GGUF in its own server process, where a memory watch
+# cannot stop it in time. On the 16 GB M5 (2026-11-11), num_gpu 0, swap
+# grew by 3.2, 3.3 and 4.2 GB within seconds of the load in three runs. The
+# row runs only where the file fits in RAM with this much to spare.
+OLLAMA_MOE_HEADROOM = 1.5
+
+
+def _ollama_unsafe(job: Job, total_ram: int | None = None) -> str | None:
+    """Why the Ollama row must not run on this machine, or None."""
+    if _kind(job) != "moe":
+        return None
+    import psutil
+
+    total = total_ram if total_ram is not None else psutil.virtual_memory().total
+    needed = 18.56e9 * OLLAMA_MOE_HEADROOM
+    if total >= needed:
+        return None
+    return (
+        f"not run: Ollama loads the 18.56 GB file in its server, where it cannot be stopped in time; "
+        f"on a 16 GB Mac swap grew by 3.2 to 4.2 GB within seconds (needs {needed / 1e9:.0f} GB RAM)"
+    )
+
+
+def _ollama_prompt(job: Job) -> dict:
+    """What Ollama is asked. The MoE row sends the chat prompt as is, after a warm-up."""
+    if _kind(job) == "moe":
+        return {"prompt": MOE_CHAT, "raw": True, "warm": True}
+    return {}
+
+
+def _run_ollama(
+    binary: str,
+    tag: str,
+    tokens: int,
+    options: dict | None = None,
+    *,
+    prompt: str = PROMPT,
+    raw: bool = False,
+    warm: bool = False,
+) -> dict:
     # `ollama run` prints ANSI cursor codes, so tok/s never survived the scrape.
     # /api/generate with stream=false returns eval_count and the two durations.
     _capture([binary, "list"], timeout=60)
     host = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434")
     if not host.startswith("http"):
         host = "http://" + host
-    body = json.dumps(
-        {"model": tag, "prompt": PROMPT, "stream": False, "options": {"num_predict": int(tokens), **(options or {})}}
-    ).encode()
+    fields = {"model": tag, "prompt": prompt, "stream": False, "options": {"num_predict": int(tokens), **(options or {})}}
+    if raw:
+        fields["raw"] = True
     request = urllib.request.Request(
         host.rstrip("/") + "/api/generate",
-        data=body,
+        data=json.dumps(fields).encode(),
         headers={"Content-Type": "application/json"},
     )
     started = time.perf_counter()
+    _OLLAMA_LOADED.add(tag)
     try:
-        with urllib.request.urlopen(request, timeout=2400 if options else 600) as response:
-            payload = json.loads(response.read().decode())
+        # A warm-up answer loads the model and fills the page cache, so the
+        # timed one is not a cold start; flowllm's rows warm up too.
+        for _ in range(2 if warm else 1):
+            started = time.perf_counter()
+            with urllib.request.urlopen(request, timeout=2400 if options else 600) as response:
+                payload = json.loads(response.read().decode())
     except (OSError, urllib.error.URLError, json.JSONDecodeError, TimeoutError) as exc:
         return {"status": "failed", "reason": f"ollama /api/generate failed ({exc})", "tag": tag}
+    finally:
+        _OLLAMA_LOADED.discard(tag)
     elapsed = time.perf_counter() - started
     tok_s, ttft = ollama_metrics(payload)
     text = _strip_ansi(str(payload.get("response") or ""))
@@ -1235,6 +1374,8 @@ def _print_table(out, steps: list[dict]) -> None:
             note = str(step["reason"])[:60]
         elif step.get("error"):
             note = str(step["error"])[:60]
+        elif step.get("note") and step.get("bench"):
+            note = str(step["note"])[:80]
         elif isinstance(bench.get("pinned"), dict):
             place = bench["pinned"]
             note = f"vram {place.get('vram', 0)}  ram {place.get('ram', 0)}  disk {place.get('disk', 0)}"
@@ -1278,14 +1419,104 @@ def _capture(cmd: list[str], timeout: float = 3) -> str | None:
 
 
 def _capture_split(cmd: list[str], timeout: float = 3) -> tuple[str, str]:
-    """stdout and stderr apart. Stdin is closed so nothing waits for a reply."""
+    """stdout and stderr apart. Stdin is closed so nothing waits for a reply.
+
+    The child is registered while it runs, so ``MemoryWatch`` can stop it.
+    """
     try:
-        completed = subprocess.run(
-            cmd, check=False, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL
+        child = subprocess.Popen(
+            cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL, text=True, start_new_session=True
         )
-    except (OSError, subprocess.TimeoutExpired):
+    except OSError:
         return "", ""
-    return completed.stdout or "", completed.stderr or ""
+    _RUNNING.add(child)
+    try:
+        out, err = child.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        _stop_child(child)
+        child.communicate()
+        return "", ""
+    finally:
+        _RUNNING.discard(child)
+    return out or "", err or ""
+
+
+def _stop_child(child: subprocess.Popen) -> None:
+    try:
+        os.killpg(child.pid, signal.SIGKILL)
+    except (OSError, ProcessLookupError):
+        pass
+
+
+# Children of compare rows, and Ollama models they loaded, that a memory
+# breach has to stop.
+_RUNNING: set = set()
+_OLLAMA_LOADED: set = set()
+# A compare row is stopped when swap grows by this much or pressure turns
+# critical. Ollama on the CPU with the 18.56 GB MoE GGUF grew swap by 3.3 GB.
+WATCH_SWAP_BYTES = int(1.5 * 1024**3)
+
+
+class MemoryWatch:
+    """Stops what a compare row started before macOS runs out of memory."""
+
+    def __init__(self, swap_limit: int = WATCH_SWAP_BYTES, interval: float = 0.5, read=None, stop=None):
+        self.swap_limit = swap_limit
+        self.interval = interval
+        self._read = read or _swap_and_pressure
+        self._stop_all = stop or _stop_compare_children
+        self.breach: str | None = None
+        self._done = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def __enter__(self):
+        self._start_swap, _ = self._read()
+        self._thread = threading.Thread(target=self._loop, daemon=True)
+        self._thread.start()
+        return self
+
+    def __exit__(self, *exc):
+        self._done.set()
+        if self._thread is not None:
+            self._thread.join(timeout=self.interval + 2)
+        return False
+
+    def _loop(self) -> None:
+        while not self._done.wait(self.interval):
+            swap, level = self._read()
+            grown = max(0, swap - self._start_swap)
+            if grown > self.swap_limit or level >= 4:
+                self.breach = f"swap +{grown / 2**30:.1f} GB, memory pressure {level}"
+                self._stop_all()
+                return
+
+
+def _swap_and_pressure() -> tuple[int, int]:
+    import psutil
+
+    try:
+        level = int(subprocess.check_output(["sysctl", "-n", "kern.memorystatus_vm_pressure_level"], text=True, timeout=2))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        level = 1
+    return int(psutil.swap_memory().used), level
+
+
+def _stop_compare_children() -> None:
+    for child in list(_RUNNING):
+        _stop_child(child)
+    binary = shutil.which("ollama")
+    for tag in list(_OLLAMA_LOADED):
+        if binary:
+            _capture([binary, "stop", tag], timeout=60)
+
+
+def _watched(fn, watch: MemoryWatch | None = None) -> dict:
+    """Run a compare row under a ``MemoryWatch``; a breach becomes the row's result."""
+    with (watch or MemoryWatch()) as guard:
+        result = fn()
+    if guard.breach:
+        return {"status": "stopped", "reason": f"stopped to protect the Mac: {guard.breach}"}
+    return result
 
 
 def _parse_swap_used(text: str | None) -> int | None:

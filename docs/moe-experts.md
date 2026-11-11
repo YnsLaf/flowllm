@@ -93,6 +93,38 @@ A draft model makes this model slower: Qwen3-0.6B and Qwen3-1.7B gave 14 to
 `flowllm tune`, see [tune.md](tune.md)). A token of this model is already
 cheap, so the draft stays off by default for MoE models.
 
+## The self-test row
+
+```bash
+flowllm selftest --big moe
+```
+
+runs the comparison as a report: flowllm's MLX engine with the settings
+`flowllm tune` kept, then llama.cpp on the CPU with the Q4_K_M GGUF
+(18.56 GB, downloaded once). Every engine gets the same chat prompt in
+Qwen's template, greedy, 64 tokens. llama.cpp uses all cores, answers once
+to warm the page cache, and the faster of two timed answers counts.
+
+On the M5 (2026-11-11, after `flowllm tune`):
+
+| | tok/s | first token |
+|---|---:|---:|
+| **flowllm, MLX, 75 experts per layer** | **30.88** | 0.47 s |
+| llama.cpp, CPU, 10 threads | 14.53 | 3.88 s |
+| Ollama | not run | |
+
+llama.cpp's speed depends on how much of the file is in the page cache:
+the same row gave 10.25, 10.44 and 15.24 tok/s in three earlier runs with
+one timed answer, which is why it now gets the faster of two.
+
+**Ollama is not run on a 16 GB Mac.** It loads the file in its own server
+process. With `num_gpu 0`, swap grew by 3.3, 3.2 and 4.2 GB within seconds
+of the load in three runs, and a watch on the self-test's side cannot stop a
+load inside Ollama's server in time. The row runs where RAM is at least 1.5
+times the file. Every compare row now runs under a memory watch that stops
+llama.cpp, and asks Ollama to unload, when swap grows by 1.5 GB or pressure
+turns critical.
+
 ## Other projects
 
 Two projects were named as comparisons:
