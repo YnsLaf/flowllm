@@ -54,19 +54,24 @@ class Job:
     airllm: bool = False
     external: str | None = None
     pull: str | None = None
+    draft: bool = False
 
 
 def build_big_jobs(tokens: int, compare: bool, gguf: bool, size: str = "14b") -> list[Job]:
     """The larger-than-RAM rows: one GGUF through flowllm, llama.cpp, and Ollama.
 
-    32B pages from the SSD on a 16 GB machine, so its runs are capped at
-    8 tokens to keep one repeat to minutes rather than an hour.
+    Capped at 16 tokens: llama.cpp and Ollama need about 25 s per token on
+    32B, so 16 tokens is already most of an hour for the whole run.
     """
     model = BIG_MODELS[size]
-    count = min(tokens, 8 if size == "32b" else 16)
+    count = min(tokens, 16)
     jobs = []
     if gguf:
         jobs.append(Job(f"{size}-llamacpp", model, None, count, external=GGUF_ENGINE))
+        # The same file with a small Qwen2.5 guessing ahead. Only the streamed
+        # 32B was measured to gain from it.
+        if size == "32b":
+            jobs.append(Job(f"{size}-llamacpp-draft", model, None, count, external=GGUF_ENGINE, draft=True))
     if compare:
         jobs.append(Job(f"llama.cpp-{size}", model, None, count, external="llama"))
         jobs.append(Job(f"ollama-{size}", model, None, count, external="ollama"))
@@ -311,7 +316,13 @@ def run_suite(
         report["disk"] = disk_report(root, quick)
         _print_disk(out, report["disk"], quick)
 
-        steps.append(_guard("mps-check", lambda: (mps_fn or _mps)(), log))
+        if big:
+            # The big rows are GGUF files on llama.cpp. The Metal check is for
+            # the flowllm engine, and its 152064x3584 test matrices pushed a
+            # 16 GB Mac to critical memory pressure before the 32B run began.
+            steps.append({"name": "mps-check", "status": "skipped", "reason": "not used by the GGUF rows"})
+        else:
+            steps.append(_guard("mps-check", lambda: (mps_fn or _mps)(), log))
         _save(folder, report, steps)
 
         for index, job in enumerate(jobs, start=1):
@@ -830,7 +841,7 @@ def _compare(job: Job) -> dict:
             tag = job.pull
         listed = _capture([binary, "list"], timeout=30) or ""
         if tag in listed:
-            return _run_ollama(binary, tag, job.tokens)
+            return _run_ollama(binary, tag, job.tokens, _ollama_options(job))
         if _kind(job) in BIG_MODELS:
             return _ollama_from_gguf(binary, job)
         return _pull_and_run_ollama(binary, tag, size, job.tokens)
@@ -849,15 +860,15 @@ def _compare(job: Job) -> dict:
     command = [
         oneshot, "-m", model, "-p", PROMPT, "-n", str(job.tokens),
         "--no-display-prompt", "--temp", "0", "-no-cnv",
-    ]
-    answer, log = _capture_split(command, timeout=600)
+    ] + (["-ngl", "0", "--no-repack"] if _cpu_only(job) else [])
+    answer, log = _capture_split(command, timeout=2400 if _cpu_only(job) else 600)
     elapsed = time.perf_counter() - started
     text = answer.strip() or None
     clean = _strip_ansi(text or "")
     tok_s, ttft = parse_llama_timings(_strip_ansi(log))
     bench = shutil.which("llama-bench")
     if bench:
-        measured = _llama_bench(bench, model, job.tokens)
+        measured = _llama_bench(bench, model, job.tokens, cpu_only=_cpu_only(job))
         tok_s = measured[0] if measured[0] is not None else tok_s
         ttft = measured[1] if measured[1] is not None else ttft
     return {
@@ -901,7 +912,7 @@ def _ollama_from_gguf(binary: str, job: Job) -> dict:
     if created is None:
         return {"status": "failed", "reason": f"ollama create from {model} failed"}
     try:
-        result = _run_ollama(binary, tag, job.tokens)
+        result = _run_ollama(binary, tag, job.tokens, _ollama_options(job))
     finally:
         _capture([binary, "rm", tag], timeout=120)
     result["model"] = model
@@ -945,12 +956,28 @@ def _bench_gguf(job: Job, repeats: int, folder: Path, bench_fn) -> dict:
             bench = bench_fn(job, model, repeats, folder)
         else:
             payload = {"backend": "llamacpp", "model": model}
+            if job.draft:
+                payload["draft"] = _draft_for(model)
             bench = _repeat(job.name, sys.executable, payload, PROMPT, job.tokens, "auto", repeats, folder, None)
     finally:
         pressure = monitor.stop()
     if bench.get("status") not in (None, "ok"):
         raise RuntimeError(bench.get("error") or bench.get("status"))
     return {"status": "ok", "bench": bench, "pressure": pressure, "path": model}
+
+
+def _draft_for(model: str) -> str:
+    """A small model with the same tokenizer: one on disk, else the 531 MB Qwen2.5-0.5B Q8_0."""
+    from .backends.draft import DRAFT_SOURCE, find_draft
+
+    found = find_draft(model)
+    if found is not None:
+        return str(found)
+    repo, filename = DRAFT_SOURCE
+    downloaded = _download_gguf(repo, filename, "531 MB")
+    if not downloaded:
+        raise RuntimeError(f"no draft model on disk and {repo}/{filename} could not be downloaded")
+    return downloaded
 
 
 def _pull_and_run_ollama(binary: str, tag: str, size: str, tokens: int) -> dict:
@@ -960,7 +987,19 @@ def _pull_and_run_ollama(binary: str, tag: str, size: str, tokens: int) -> dict:
     return _run_ollama(binary, tag, tokens)
 
 
-def _run_ollama(binary: str, tag: str, tokens: int) -> dict:
+def _cpu_only(job: Job) -> bool:
+    """32B is larger than RAM. The tools' all-GPU default ran a 16 GB Mac out
+    of memory (2026-11-10) and grew swap by 3.2 GB until the guard stopped it
+    (2026-11-11), so they run on the CPU from the mapped file, without the
+    repacked copy: llama.cpp's fastest setting that finished, 0.0529 tok/s."""
+    return _kind(job) == "32b"
+
+
+def _ollama_options(job: Job) -> dict:
+    return {"num_gpu": 0} if _cpu_only(job) else {}
+
+
+def _run_ollama(binary: str, tag: str, tokens: int, options: dict | None = None) -> dict:
     # `ollama run` prints ANSI cursor codes, so tok/s never survived the scrape.
     # /api/generate with stream=false returns eval_count and the two durations.
     _capture([binary, "list"], timeout=60)
@@ -968,7 +1007,7 @@ def _run_ollama(binary: str, tag: str, tokens: int) -> dict:
     if not host.startswith("http"):
         host = "http://" + host
     body = json.dumps(
-        {"model": tag, "prompt": PROMPT, "stream": False, "options": {"num_predict": int(tokens)}}
+        {"model": tag, "prompt": PROMPT, "stream": False, "options": {"num_predict": int(tokens), **(options or {})}}
     ).encode()
     request = urllib.request.Request(
         host.rstrip("/") + "/api/generate",
@@ -977,7 +1016,7 @@ def _run_ollama(binary: str, tag: str, tokens: int) -> dict:
     )
     started = time.perf_counter()
     try:
-        with urllib.request.urlopen(request, timeout=600) as response:
+        with urllib.request.urlopen(request, timeout=2400 if options else 600) as response:
             payload = json.loads(response.read().decode())
     except (OSError, urllib.error.URLError, json.JSONDecodeError, TimeoutError) as exc:
         return {"status": "failed", "reason": f"ollama /api/generate failed ({exc})", "tag": tag}
@@ -1033,11 +1072,12 @@ def parse_llama_timings(text: str) -> tuple[float | None, float | None]:
     return tok_s, ttft
 
 
-def _llama_bench(binary: str, model: str, tokens: int) -> tuple[float | None, float | None]:
+def _llama_bench(binary: str, model: str, tokens: int, cpu_only: bool = False) -> tuple[float | None, float | None]:
     prompt_tokens = 16
+    extra = ["-ngl", "0", "--repack", "0"] if cpu_only else []
     raw = _capture(
-        [binary, "-m", model, "-p", str(prompt_tokens), "-n", str(tokens), "-r", "3", "-o", "json"],
-        timeout=900,
+        [binary, "-m", model, "-p", str(prompt_tokens), "-n", str(tokens), "-r", "3", "-o", "json", *extra],
+        timeout=3600 if cpu_only else 900,
     )
     return parse_llama_bench(raw or "", prompt_tokens)
 

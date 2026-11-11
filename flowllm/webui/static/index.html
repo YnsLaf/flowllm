@@ -179,6 +179,8 @@ const SETTINGS = [
   ["set-engine", "predict_budget", "Predictor budget", "number", null, "Share of FFN neurons to keep, 0 to 1."],
   ["set-engine", "gpu_layers", "llama.cpp: layers on the GPU", "text", null, "GGUF only. auto = as many as the memory budget holds. -1 = all."],
   ["set-engine", "context_length", "llama.cpp: context length (tokens)", "number", null, "GGUF only. Longer conversations need more memory."],
+  ["set-engine", "draft", "llama.cpp: draft model", "select", ["auto", "none"], "Only for models larger than memory. auto = a small model of the same family guesses ahead; the text stays the big model's."],
+  ["set-engine", "draft_k", "llama.cpp: guesses per pass", "number", null, "8 was the fastest on a 16 GB MacBook Air with 32B."],
   ["set-chat", "system_prompt", "System prompt", "textarea", null, "Sent before every conversation."],
   ["set-chat", "max_new_tokens", "Max answer length (tokens)", "number", null, ""],
   ["set-chat", "temperature", "Temperature", "number", null, "0 = always the most likely word. Higher = more random."],
@@ -270,6 +272,7 @@ function renderChatState(chat) {
   if (chat.state === "loading") text = "loading " + (chat.progress || "");
   if (chat.state === "ready") {
     text = `ready · ${chat.backend} · ${chat.device} · ${chat.dtype} · layers ${chat.in_memory} in memory, ${chat.on_disk} on disk`;
+    if (chat.plan === "stream") text += ` · streamed${chat.draft ? " · draft " + chat.draft : ""}`;
   }
   if (chat.state === "error") text = chat.error;
   if (chat.state === "empty") text = "no model loaded";

@@ -31,9 +31,13 @@ A 32B model is larger than a 16 GB MacBook Air's whole memory. flowllm runs it a
 
 | Qwen2.5-32B Q4_K_M, 19.85 GB, MacBook Air M5 16 GB | tok/s | seconds per word |
 |---|---:|---:|
-| **flowllm** | **0.181 ± 0.025** | ~5.5 |
-| Ollama | 0.047 | ~21 |
-| llama.cpp (`llama-bench`) | 0.040 | ~25 |
+| **flowllm** | **0.177 to 0.195** | ~5.5 |
+| llama.cpp, its fastest setting that finished (CPU, no repack) | 0.050 | ~20 |
+| Ollama (default settings, one run on the day before) | 0.047 | ~21 |
+
+flowllm and llama.cpp were measured in the same run (16 tokens). llama.cpp's direct-I/O load mode cannot load this model on 16 GB: it reads the whole file into memory and hit critical memory pressure within 15 seconds.
+
+With a small Qwen2.5-0.5B guessing ahead (speculative decoding), flowllm reached 0.44 to 0.80 tok/s with the same text, but only while the Mac is cool. Under minutes of sustained load the fanless MacBook Air throttles, and the gain disappears.
 
 That is still slow. A long answer takes minutes, not seconds. For models that fit in memory, flowllm runs on llama.cpp's kernels and matches Ollama, but does not beat it:
 
@@ -131,9 +135,9 @@ To add a run to the progress page: list the report in `docs/progress/runs.json`,
 
 ## Limitations
 
-- **32B is faster, not fast.** 5.5 seconds per word is too slow for a conversation. Where the remaining time goes is not known yet: the SSD and the thread count are both ruled out.
-- **Not yet compared against every llama.cpp option.** This llama.cpp build has a direct-I/O load mode that was not tested. It might close part of the 32B gap.
-- **Narrow measurements.** One MacBook Air M5 with 16 GB, one model family (Qwen2.5), short answers (8 to 16 tokens). The 32B Ollama and llama.cpp rows are from one run each. No CUDA machine has been measured.
+- **32B is faster, not fast.** About 5 seconds per word without the draft. A profile shows the time in the CPU's matrix-vector kernels, not in waiting for the SSD.
+- **The draft model depends on heat.** It roughly doubles 32B speed on a cool Mac and was slower than no draft after several minutes of full load.
+- **Narrow measurements.** One MacBook Air M5 with 16 GB, one model family (Qwen2.5), short answers (8 to 16 tokens). The 32B Ollama row is one run from the day before; Ollama could not be run safely on the CPU. No CUDA machine has been measured.
 - **The flowllm engine is slower than llama.cpp** on a model that fits in memory: 4 against 25 tok/s on 7B.
 - **int4 changes the text.** On Qwen2.5-0.5B, int8 matched float16 word for word, and int4 did not (WikiText-2 perplexity 23.0 → 30.1). Details are in [`docs/cpu-benchmark.md`](docs/cpu-benchmark.md).
 - **Architectures:** the flowllm engine is tested on Qwen2, Mixtral, and Qwen2-MoE and fails loudly on anything else. The llama.cpp engine runs what llama.cpp runs.
