@@ -359,9 +359,20 @@ def cmd_plan(args) -> int:
 
 
 def cmd_chat(args) -> int:
+    from .ui import PinnedBanner
+
     out = console()
-    if not args.no_banner:
-        show_banner(out, animate=out.is_terminal)
+    if args.no_banner:
+        return _chat(args, out)
+    if PinnedBanner.fits(out):
+        # The banner stays at the top and keeps streaming while you chat.
+        with PinnedBanner(out):
+            return _chat(args, out)
+    show_banner(out, animate=out.is_terminal)
+    return _chat(args, out)
+
+
+def _chat(args, out) -> int:
     from .backends.gguf_files import resolve as resolve_gguf
 
     mlx_dir = _resolve_mlx(args.model)
