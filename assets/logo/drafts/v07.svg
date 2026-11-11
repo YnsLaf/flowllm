@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="1200" viewBox="0 0 1200 1200">
+<defs></defs>
+<rect width="1200" height="1200" fill="#0B0F10"/>
+<g transform="translate(0 200.0)"><rect x="342.9035" y="226.5" width="180.0" height="24.0" rx="12.0" fill="#2EC4B6" opacity="1"/><rect x="357.65" y="348.0" width="135.0" height="24.0" rx="12.0" fill="#2EC4B6" opacity="0.75"/><rect x="372.3965" y="469.5" width="90.0" height="24.0" rx="12.0" fill="#2EC4B6" opacity="0.5"/><g transform="skewX(-12) translate(60 0)"><rect x="560" y="210" width="57.0" height="300.0" fill="#F2F5F6"/><path d="M 560 210 h 210.0 l 25.650000000000002 28.5 l -25.650000000000002 28.5 h -210.0 z" fill="#F2F5F6"/><path d="M 560 333.0 h 150.0 l 25.650000000000002 28.5 l -25.650000000000002 28.5 h -150.0 z" fill="#F2F5F6"/></g><text x="600" y="640" font-family="'Avenir Next', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="96" font-weight="600" fill="#F2F5F6" text-anchor="middle" letter-spacing="0">flowllm</text></g>
+</svg>
