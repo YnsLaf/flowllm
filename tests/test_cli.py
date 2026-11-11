@@ -66,6 +66,25 @@ def test_the_intro_settles_into_the_still_banner():
     assert ui.banner_at(ui.INTRO_SECONDS + 5) is not None
 
 
+def test_the_pinned_banner_redraws_only_its_lines_in_place():
+    import io
+
+    from rich.console import Console
+
+    from flowllm import ui
+
+    piped = Console(file=io.StringIO(), force_terminal=False)
+    assert not ui.PinnedBanner.fits(piped)
+    banner = ui.PinnedBanner(Console(file=io.StringIO(), force_terminal=True, color_system="truecolor"))
+    banner._cells = [(y, x) for y, row in enumerate(ui.logo_cells()) for x, (_c, kind, _p) in enumerate(row) if kind == "line"]
+    frame = banner._frame(0.5)
+    # Saved and restored cursor around absolute moves to each line cell.
+    assert frame.startswith("\0337") and frame.endswith("\0338")
+    assert frame.count("━") == len(banner._cells) == sum(ui._LINES.values())
+    first_y, first_x = banner._cells[0]
+    assert f"\033[{first_y + 1};{first_x + 1}H" in frame
+
+
 def test_the_stream_changes_colours_only():
     from flowllm import ui
 
