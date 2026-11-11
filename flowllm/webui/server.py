@@ -51,6 +51,7 @@ class App:
         return {
             "prepared": [entry.to_json() for entry in prepared],
             "gguf": [entry.to_json() for entry in scan(self.settings.model_dirs)],
+            "mlx": _mlx_models(self.settings.model_dirs),
             "llamacpp": llamacpp.available(),
             "downloads": [entry.to_json() for entry in library.scan_downloads()],
             "suggested": library.SUGGESTED,
@@ -61,6 +62,8 @@ class App:
         from ..backends.gguf_files import scan
 
         if any(entry.path == path for entry in library.scan_prepared(self.settings.model_dirs)):
+            return True
+        if any(entry["path"] == path for entry in _mlx_models(self.settings.model_dirs)):
             return True
         return any(entry.path == path for entry in scan(self.settings.model_dirs))
 
@@ -274,6 +277,17 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
+
+
+def _mlx_models(directories: list[str]) -> list[dict]:
+    try:
+        from ..backends.mlx_stream import model_bytes, repo_name, scan_mlx
+    except ImportError:
+        return []
+    return [
+        {"name": repo_name(path), "path": str(path), "size_bytes": model_bytes(path)}
+        for path in scan_mlx(directories)
+    ]
 
 
 def _download_name(snapshot: Path) -> str:
