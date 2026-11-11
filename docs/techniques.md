@@ -22,7 +22,7 @@ Streamed layers are still read from the safetensors mmap. The device copy goes i
 
 Ollama is timed with `POST /api/generate` and `stream: false`. tok/s is `eval_count / eval_duration` and TTFT is `prompt_eval_duration` (both durations are nanoseconds). The CLI transcript is not parsed. llama.cpp uses the single-file `bartowski/Qwen2.5-7B-Instruct-GGUF` `Qwen2.5-7B-Instruct-Q4_K_M.gguf`. The official Qwen repo splits that quant into `-00001-of-00002` and a second shard, and the unsuffixed name 404s. tok/s is parsed from the `eval time` line and TTFT from `prompt eval time`. `--no-compare` skips both. `--quick` uses the 0.5B tags. This VM has no MPS device, so none of those speeds are claimed here.
 
-`flowllm tune` still tries a few switches and keeps the fastest one that matches the reference tokens. It has not been run on this Mac. The MLX module only reports whether `mlx` imports. Generation does not dispatch to it.
+`flowllm tune` on a prepared model still tries a few switches of the PyTorch engine and keeps the fastest one that matches the reference tokens; that path has not been run on this Mac. On an MLX model it measures the MLX engine's switches instead, see [tune.md](tune.md).
 
 ## Xeon measurements from earlier rounds
 

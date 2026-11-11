@@ -423,9 +423,11 @@ class MlxSession:
         model_dir: str | Path,
         *,
         draft: str | Path | None = "auto",
-        draft_k: int = DRAFT_K,
+        draft_k: int | None = None,
         reserve_bytes: int | None = None,
         available_bytes: int | None = None,
+        workers: int | None = None,
+        use_tuned: bool = True,
     ):
         import mlx.core as mx
         import psutil
@@ -438,6 +440,26 @@ class MlxSession:
             raise FileNotFoundError(f"{self.path} is not an MLX model folder.")
         mx.set_cache_limit(512 * 1024**2)
         moe = mlx_experts.is_moe(self.path)
+        # Settings `flowllm tune` measured on this machine fill in whatever
+        # the caller left open.
+        self.tuned = None
+        if use_tuned:
+            from .mlx_tune import load_tuned
+
+            self.tuned = load_tuned(self.path)
+        if self.tuned:
+            knobs = self.tuned["knobs"]
+            if reserve_bytes is None:
+                reserve_bytes = int(float(knobs["reserve_gb"]) * 1024**3)
+            if workers is None:
+                workers = int(knobs["workers"])
+            if str(draft).lower() == "auto":
+                tuned_draft = knobs.get("draft")
+                draft = tuned_draft if tuned_draft and knobs.get("draft_k") and Path(tuned_draft).is_dir() else "none"
+                if draft_k is None and knobs.get("draft_k"):
+                    draft_k = int(knobs["draft_k"])
+        if draft_k is None:
+            draft_k = DRAFT_K
         if reserve_bytes is None:
             reserve_bytes = EXPERT_RESERVE_BYTES if moe else RESERVE_BYTES
         if available_bytes is None:
@@ -456,11 +478,13 @@ class MlxSession:
         self.prefetcher = None
         self.experts = None
         if self.streamed and moe:
-            self.model, self.tokenizer, self.experts = mlx_experts.load_expert_streamed(self.path, budget)
+            self.model, self.tokenizer, self.experts = mlx_experts.load_expert_streamed(
+                self.path, budget, workers=workers or mlx_experts.READ_WORKERS
+            )
             self.layers = len(self.model.model.layers)
             self.resident = self.layers
         elif self.streamed:
-            self.model, self.tokenizer, info = load_streamed(self.path, budget)
+            self.model, self.tokenizer, info = load_streamed(self.path, budget, workers=workers or 2)
             self.prefetcher = info["prefetcher"]
             self.layers = info["layers"]
             self.resident = info["resident"]
@@ -524,6 +548,7 @@ class MlxSession:
             "plan": "stream" if self.streamed else "resident",
             "draft": repo_name(self.draft_path) if self.draft_path else None,
             "engine_tokens_per_second": self.last.get("tokens_per_second"),
+            "tuned": bool(self.tuned),
         }
         if self.experts:
             from .mlx_experts import cache_stats
