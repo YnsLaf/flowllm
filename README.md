@@ -34,7 +34,14 @@
 | **flowllm, MLX engine, expert cache** | **16.1 to 25.7** | 1.1 to 2.1 s |
 | llama.cpp, CPU, file mapped (Q4_K_M, 18.56 GB) | 13.1 to 23.2 | 3.7 to 4.6 s (prompt) |
 
-After `flowllm tune`, the self-test (`flowllm selftest --big moe`, greedy, 64 tokens) measured flowllm at **30.88 tok/s** against **14.53** for llama.cpp on the CPU (the faster of two warm runs), with the first token after 0.47 s against 3.88 s. Ollama is not run on a 16 GB Mac: it swapped by 3.2 to 4.2 GB within seconds of loading this file.
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/progress/versus_moe_dark.png">
+    <img src="assets/progress/versus_moe_light.png" alt="Qwen3-30B-A3B on a 16 GB MacBook Air M5: flowllm 26.9 words per second and first token after 0.49 s, llama.cpp 16.8 words per second and 3.76 s, Ollama not run because it swaps" width="820">
+  </picture>
+</p>
+
+After `flowllm tune`, with 11.6 GB free at the start, the self-test (`flowllm selftest --big moe`, greedy, 64 tokens) measured flowllm at **30.6 tok/s** (26.9 words/s) against **19.5** (16.8 words/s) for llama.cpp on the CPU (the faster of two warm runs), with the first token after 0.49 s against 3.76 s. With less memory free flowllm's expert cache is smaller and llama.cpp can be faster (13.5 against 17.8 tok/s with 34 experts per layer), so the self-test now frees memory first. Ollama is not run on a 16 GB Mac: it swapped by 3.2 to 4.2 GB within seconds of loading this file.
 
 How it works, the memory sweep, and the two projects it was compared with: [`docs/moe-experts.md`](docs/moe-experts.md).
 

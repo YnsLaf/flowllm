@@ -51,11 +51,11 @@ Metal kernels at the same speed. This is not the case flowllm is built for.
 
 Reports: `mac-20261110-210309`.
 
-| backend | tok/s | time to first token |
-|---|---|---|
-| flowllm on llama.cpp | 13.8 ± 0.1 | 0.36 s |
-| llama.cpp | 13.9 | 0.34 s |
-| Ollama | 14.3 | 0.40 s |
+| backend | tok/s | words/s | time to first token |
+|---|---|---|---|
+| flowllm on llama.cpp | 13.8 ± 0.1 |  | 0.36 s |
+| llama.cpp | 13.9 |  | 0.34 s |
+| Ollama | 14.3 |  | 0.40 s |
 
 ### 32B
 
@@ -74,11 +74,33 @@ instead ran macOS out of memory, so flowllm does not do that above Metal's worki
 
 Reports: `mac-20261110-211533`, `mac-20261111-144053`.
 
-| backend | tok/s | time to first token |
-|---|---|---|
-| flowllm on llama.cpp | 0.18 ± 0.03 | 15.03 s |
-| llama.cpp | 0.05 | 22.71 s |
-| Ollama | 0.05 | 29.18 s |
+| backend | tok/s | words/s | time to first token |
+|---|---|---|---|
+| flowllm on llama.cpp | 0.18 ± 0.03 |  | 15.03 s |
+| llama.cpp | 0.05 |  | 22.71 s |
+| Ollama | 0.05 |  | 29.18 s |
+
+### MOE
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../assets/progress/versus_moe_dark.png">
+  <img src="../assets/progress/versus_moe_light.png" alt="Qwen3-30B-A3B on Apple M5, 16 GB: larger than RAM" width="920">
+</picture>
+
+A mixture-of-experts model: each token runs 8 of 128 experts per layer, about 3B of its 30B parameters.
+flowllm keeps everything but the experts in memory and caches the experts that get used on the GPU (73 of
+128 per layer in this run). llama.cpp maps the 18.56 GB GGUF and runs on all CPU cores; it gets a warm-up
+answer and the faster of two timed ones. Ollama swapped by 3.2 to 4.2 GB within seconds of loading the file
+in three earlier runs, so it is not run on a 16 GB Mac. With less free memory flowllm's cache is smaller:
+with 34 experts per layer it ran at 13.5 tok/s against llama.cpp's 17.8 (see docs/moe-experts.md).
+
+Reports: `mac-20261111-213719`.
+
+| backend | tok/s | words/s | time to first token |
+|---|---|---|---|
+| flowllm (MLX, expert cache) | 30.6 | 26.9 | 0.49 s |
+| llama.cpp (CPU, Q4_K_M) | 19.5 | 16.8 | 3.76 s |
+| Ollama | not run: swaps on a Mac with this RAM |  |  |
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../assets/progress/versus_cpu_dark.png">

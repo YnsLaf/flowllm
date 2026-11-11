@@ -52,6 +52,14 @@
       "label": "32B, PR #15",
       "note": "flowllm and llama.cpp (CPU, no repack) in one run, 16 tokens; Ollama from the day before with its defaults, 8 tokens",
       "size": "32b"
+    },
+    {
+      "reports": [
+        "mac-20261111-213719"
+      ],
+      "label": "30B MoE, PR #20",
+      "note": "flowllm selftest --big moe after flowllm tune, 11.6 GB free at the start; Ollama not run on 16 GB",
+      "size": "moe"
     }
   ],
   "milestones": {
