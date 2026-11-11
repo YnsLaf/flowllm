@@ -422,6 +422,8 @@ def run_suite(
         memory_thread.join(timeout=3)
         work.close()
         _print_table(out, steps)
+        if report.get("big") == "moe":
+            _print_versus(out, steps)
         failed = [step for step in steps if step.get("status") == "failed"]
         if archive is not None:
             out.print(f"\n[{ACCENT}]report[/]  {archive}")
@@ -439,9 +441,19 @@ def write_summary(folder: Path, report: dict) -> Path:
         f"Started {report.get('started', '')}.",
         f"Quick mode: {report.get('quick')}. AirLLM: {report.get('airllm')}.",
         "",
-        "## Environment",
-        "",
     ]
+    if report.get("big") == "moe" and len(versus_rows(report.get("steps") or [])) >= 2:
+        lines += ["## flowllm against llama.cpp and Ollama", "", "| engine | words/s | tokens/s | first token | flowllm is |", "|---|---:|---:|---:|---|"]
+        for row in versus_rows(report.get("steps") or []):
+            cells = [
+                f"{row['words_per_second']:.1f}" if row["words_per_second"] else "—",
+                f"{row['tokens_per_second']:.1f}" if row["tokens_per_second"] else "—",
+                f"{row['ttft_seconds']:.2f} s" if row["ttft_seconds"] else "—",
+                f"{row['flowllm_faster']:.1f}× faster" if row.get("flowllm_faster") else row["note"],
+            ]
+            lines.append(f"| {row['engine']} | " + " | ".join(cells) + " |")
+        lines.append("")
+    lines += ["## Environment", ""]
     env = report.get("environment") or {}
     for key in (
         "platform",
@@ -865,7 +877,7 @@ def _compare(job: Job) -> dict:
             return {"status": "skipped", "reason": "ollama is not on PATH"}
         unsafe = _ollama_unsafe(job)
         if unsafe:
-            return {"status": "skipped", "reason": unsafe}
+            return {"status": "skipped", "reason": unsafe, "short": "not run: swaps on a Mac with this RAM"}
         tag, size = _OLLAMA[_kind(job)]
         if job.pull:
             tag = job.pull
@@ -911,16 +923,14 @@ def _compare(job: Job) -> dict:
         clean_log = _strip_ansi(log)
         rate, first = parse_llama_timings(clean_log)
         if moe:
-            # One self-test on the M5 reported 56 tok/s with no prompt line
-            # for an answer that took 16.9 s; the same command gave 15.1 to
-            # 15.6 in every run here. Keep the lines, and drop a rate the
-            # run's own clock cannot hold.
+            # Keep the lines, and drop a rate the run's own clock cannot
+            # hold, so a misread line shows up instead of a wrong number.
             timings.append([line.split("perf_print:")[-1].strip() for line in clean_log.splitlines() if "time =" in line])
             if not plausible_llama_eval(clean_log, elapsed):
                 rate = None
         if best is None or (rate or 0) > (best[2] or 0):
-            best = (answer, elapsed, rate, first)
-    answer, elapsed, tok_s, ttft = best
+            best = (answer, elapsed, rate, first, llama_eval_tokens(clean_log))
+    answer, elapsed, tok_s, ttft, eval_tokens = best
     text = answer.strip() or None
     clean = _strip_ansi(text or "")
     # llama-bench generates from random tokens. An MoE model's speed depends
@@ -942,6 +952,8 @@ def _compare(job: Job) -> dict:
             "text": clean[:200],
             "tokens_per_second": tok_s,
             "ttft_seconds": ttft,
+            # The eval line counts the tokens after the first.
+            "words_per_second": words_per_second(tok_s, _answer_words(clean), (eval_tokens or 0) + 1),
         },
     }
     if timings:
@@ -957,10 +969,10 @@ def plausible_llama_eval(text: str, elapsed: float) -> bool:
     The line must count at least a few tokens, and its time cannot be
     longer than the whole run as measured from outside.
     """
-    match = re.search(r"(?<!prompt )eval time =\s+([\d.]+)\s+ms\s*/\s*(\d+)\s+(?:runs|tokens)", text or "")
+    match = re.search(rf"(?<!prompt )eval time =\s+{_NUMBER}\s+ms\s*/\s*(\d+)\s+(?:runs|tokens)", text or "")
     if not match:
         return False
-    milliseconds, runs = float(match.group(1)), int(match.group(2))
+    milliseconds, runs = _number(match.group(1)), int(match.group(2))
     return runs >= 4 and 0 < milliseconds / 1000.0 <= elapsed
 
 
@@ -1080,6 +1092,7 @@ def _bench_mlx(job: Job, repeats: int, runner=None) -> dict:
             "status": "ok",
             "tokens_per_second": trial.tokens_per_second,
             "ttft_seconds": trial.ttft_seconds,
+            "words_per_second": words_per_second(trial.tokens_per_second, trial.detail.get("words"), trial.detail.get("tokens")),
             "text": trial.text[:200],
         },
     }
@@ -1204,6 +1217,7 @@ def _run_ollama(
             "text": text[:200],
             "tokens_per_second": tok_s,
             "ttft_seconds": ttft,
+            "words_per_second": words_per_second(tok_s, len(text.split()), payload.get("eval_count")),
         },
     }
 
@@ -1233,13 +1247,44 @@ def parse_llama_timings(text: str) -> tuple[float | None, float | None]:
     """
     tok_s = None
     ttft = None
-    match = re.search(r"(?<!prompt )eval time =[^\n]*?([\d.]+)\s+tokens per second", text or "")
+    match = re.search(rf"(?<!prompt )eval time =[^\n]*?{_NUMBER}\s+tokens per second", text or "")
     if match:
-        tok_s = float(match.group(1))
-    prompt = re.search(r"prompt eval time =\s+([\d.]+)\s+ms", text or "")
+        tok_s = _number(match.group(1))
+    prompt = re.search(rf"prompt eval time =\s+{_NUMBER}\s+ms", text or "")
     if prompt:
-        ttft = float(prompt.group(1)) / 1000.0
+        ttft = _number(prompt.group(1)) / 1000.0
     return tok_s, ttft
+
+
+# llama.cpp's printf follows the locale, so a terminal set to German writes
+# "16,95 tokens per second". Read as "[\d.]+" that is 95; one self-test
+# reported llama.cpp at 56 tok/s with no prompt time, most likely the same
+# way. Rows now run llama.cpp with LC_ALL=C, and this reads both.
+_NUMBER = r"(?<![\d.,])(\d+(?:[.,]\d+)?)"
+
+
+def _number(text: str) -> float:
+    return float(text.replace(",", "."))
+
+
+def llama_eval_tokens(text: str) -> int | None:
+    """How many tokens llama.cpp's eval line counted."""
+    match = re.search(rf"(?<!prompt )eval time =\s+{_NUMBER}\s+ms\s*/\s*(\d+)\s+(?:runs|tokens)", text or "")
+    return int(match.group(2)) if match else None
+
+
+def words_per_second(tokens_per_second: float | None, words: int | None, tokens: int | None) -> float | None:
+    """Words of the answer per second: tok/s times the answer's words per token.
+
+    A token is often part of a word, so this is what a reader sees appear.
+    """
+    if not tokens_per_second or not words or not tokens:
+        return None
+    return round(tokens_per_second * words / tokens, 2)
+
+
+def _answer_words(text: str) -> int:
+    return len(text.replace("[end of text]", " ").split())
 
 
 def _llama_bench(binary: str, model: str, tokens: int, cpu_only: bool = False) -> tuple[float | None, float | None]:
@@ -1430,6 +1475,61 @@ def _print_table(out, steps: list[dict]) -> None:
     out.print(table)
 
 
+_ENGINES = (("flowllm", "moe-mlx"), ("llama.cpp", "llama.cpp-"), ("Ollama", "ollama-"))
+
+
+def versus_rows(steps: list[dict]) -> list[dict]:
+    """One row per engine, flowllm first, for the big comparison at the end."""
+    rows = []
+    reference = None
+    for engine, marker in _ENGINES:
+        step = next((s for s in steps if marker in str(s.get("name"))), None)
+        if step is None:
+            continue
+        bench = step.get("bench") if isinstance(step.get("bench"), dict) else {}
+        rate = bench.get("tokens_per_second")
+        row = {
+            "engine": engine,
+            "tokens_per_second": rate,
+            "words_per_second": bench.get("words_per_second"),
+            "ttft_seconds": bench.get("ttft_seconds"),
+            "note": "" if rate else str(step.get("short") or step.get("reason") or step.get("note") or step.get("status") or "")[:70],
+        }
+        if engine == "flowllm":
+            reference = rate
+        elif reference and rate:
+            row["flowllm_faster"] = round(reference / rate, 2)
+        rows.append(row)
+    return rows
+
+
+def _print_versus(out, steps: list[dict]) -> None:
+    from rich.table import Table
+
+    rows = versus_rows(steps)
+    if len(rows) < 2:
+        return
+    table = Table(title="flowllm against llama.cpp and Ollama", header_style=f"bold {ACCENT}", border_style=ACCENT)
+    table.add_column("engine")
+    table.add_column("words/s", justify="right")
+    table.add_column("tokens/s", justify="right")
+    table.add_column("first token", justify="right")
+    table.add_column("flowllm is", justify="right")
+    for row in rows:
+        words = row["words_per_second"]
+        rate = row["tokens_per_second"]
+        ttft = row["ttft_seconds"]
+        table.add_row(
+            f"[bold]{row['engine']}[/]" if row["engine"] == "flowllm" else row["engine"],
+            f"{words:.1f}" if isinstance(words, (int, float)) else "—",
+            f"{rate:.1f}" if isinstance(rate, (int, float)) else "—",
+            f"{ttft:.2f} s" if isinstance(ttft, (int, float)) else "—",
+            f"{row['flowllm_faster']:.1f}× faster" if row.get("flowllm_faster") else (row["note"] if row["engine"] != "flowllm" else ""),
+        )
+    out.print(table)
+    out.print("[dim]words/s: the words of each answer, at its token rate. A token is often part of a word.[/dim]")
+
+
 def _job_named(jobs: list[Job], name: str) -> Job:
     for job in jobs:
         if job.name == name:
@@ -1449,11 +1549,18 @@ def _capture(cmd: list[str], timeout: float = 3) -> str | None:
 def _capture_split(cmd: list[str], timeout: float = 3) -> tuple[str, str]:
     """stdout and stderr apart. Stdin is closed so nothing waits for a reply.
 
-    The child is registered while it runs, so ``MemoryWatch`` can stop it.
+    The child runs with the C locale, so numbers in its log use a decimal
+    point, and it is registered while it runs, so ``MemoryWatch`` can stop it.
     """
     try:
         child = subprocess.Popen(
-            cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL, text=True, start_new_session=True
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            stdin=subprocess.DEVNULL,
+            text=True,
+            start_new_session=True,
+            env={**os.environ, "LC_ALL": "C"},
         )
     except OSError:
         return "", ""
