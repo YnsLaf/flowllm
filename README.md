@@ -34,6 +34,8 @@
 | **flowllm, MLX engine, expert cache** | **16.1 to 25.7** | 1.1 to 2.1 s |
 | llama.cpp, CPU, file mapped (Q4_K_M, 18.56 GB) | 13.1 to 23.2 | 3.7 to 4.6 s (prompt) |
 
+After `flowllm tune`, the self-test (`flowllm selftest --big moe`, greedy, 64 tokens) measured flowllm at **30.88 tok/s** against **14.53** for llama.cpp on the CPU (the faster of two warm runs), with the first token after 0.47 s against 3.88 s. Ollama is not run on a 16 GB Mac: it swapped by 3.2 to 4.2 GB within seconds of loading this file.
+
 How it works, the memory sweep, and the two projects it was compared with: [`docs/moe-experts.md`](docs/moe-experts.md).
 
 `flowllm tune` then measures the engine's switches on your Mac and keeps the fastest safe set. On the M5 it gave this model 1 GB more for its experts: **+12 %**, 22.19 to 24.87 tok/s, greedy, in a final check that cancels the Mac warming up. It also tried two small draft models: both made this model slower (k = 2: 23.6 and 21.9 against 27.2 tok/s). How the search stays safe and correct: [`docs/tune.md`](docs/tune.md).
@@ -106,6 +108,7 @@ flowllm chat mlx:mlx-community/Qwen2.5-32B-Instruct-4bit   # 32B, streamed, abou
 flowllm chat ollama:qwen2.5:7b                 # a model you already pulled with Ollama, used in place
 flowllm chat ~/models/some-model-Q4_K_M.gguf   # any GGUF file
 flowllm selftest --big 32b                     # the 32B comparison above (downloads 19.85 GB)
+flowllm selftest --big moe                     # 30B MoE: flowllm against llama.cpp (downloads an 18.56 GB GGUF)
 ```
 
 > [!NOTE]
@@ -130,13 +133,15 @@ A GGUF goes to llama.cpp automatically. Everything else goes to the flowllm engi
 | `ui` | Local web page: chat, models, downloads, benchmarks, settings. |
 | `chat` | Talk to a prepared model, a GGUF, or `ollama:NAME:TAG`. |
 | `tune` | Measure the fastest safe settings for an MLX model on this Mac and keep them for `chat` and `ui`. |
-| `selftest` | Prepare, benchmark, and zip a report. `--quick` (0.5B), `--big` (14B), `--big 32b`. |
+| `selftest` | Prepare, benchmark, and zip a report. `--quick` (0.5B), `--big` (14B), `--big 32b`, `--big moe`. |
 | `prepare` | Split a Hugging Face checkpoint into layer shards, optionally `--quant int8` or `int4`. |
 | `plan` | Show which layers will be pinned and which streamed. |
 | `info` | Device, free RAM, free VRAM. |
 | `mps-check` | Check the Metal kernel against the reference math on every shape a 7B model uses. |
 | `bench` | Time the flowllm engine against transformers and AirLLM. |
 | `predictor` | Fit the optional FFN neuron predictor (experimental). |
+
+While a command runs, the terminal's title shows CPU, memory, swap and memory pressure (`FLOWLLM_NO_TITLE=1` turns it off). Before `tune` on an MLX model and `selftest --big moe`, flowllm unloads models Ollama keeps in memory, lists the apps that use the most, and waits until 10 GB are free or you press Enter (`--no-wait` skips this). It never closes other apps.
 
 `chat` understands `/exit` and `/clear`. Useful flags: `--temperature 0` for greedy decoding, `--max-ram 6GB` to cap the memory budget, `--gpu-layers` and `--n-ctx` for a GGUF.
 
