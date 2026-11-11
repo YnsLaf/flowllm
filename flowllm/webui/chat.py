@@ -108,9 +108,95 @@ class GgufChat:
         self.session.close()
 
 
+class MlxChat:
+    """An MLX model folder on Apple's GPU, streamed from the SSD when it does not fit.
+
+    MLX ties a model to the thread that loaded it, and the page loads on one
+    thread and answers on others. One worker thread does all MLX work; the
+    other threads only hand it requests and read its answers.
+    """
+
+    def __init__(self, path: str, on_step=None, settings=None):
+        import queue
+
+        self._jobs: "queue.Queue" = queue.Queue()
+        self._thread = threading.Thread(target=self._work, name="flowllm-mlx", daemon=True)
+        self._thread.start()
+        if on_step:
+            on_step(0, 1, "loading the resident layers")
+        draft = settings.draft if settings is not None else "auto"
+        self.session = self._call(lambda: _open_mlx(path, draft))
+
+    def stream(self, messages, max_new_tokens, temperature, top_p):
+        import queue
+
+        pieces: "queue.Queue" = queue.Queue()
+        done = object()
+
+        def run():
+            try:
+                for piece in self.session.chat(messages, max_new_tokens, temperature, top_p):
+                    pieces.put(piece)
+            except BaseException as exc:  # handed to the caller's thread
+                pieces.put(exc)
+            pieces.put(done)
+
+        self._jobs.put(run)
+        while True:
+            item = pieces.get()
+            if item is done:
+                return
+            if isinstance(item, BaseException):
+                raise item
+            yield item
+
+    def info(self) -> dict:
+        return self.session.info()
+
+    def count_tokens(self, text: str) -> int:
+        return self.session.count_tokens(text)
+
+    def close(self) -> None:
+        self._call(self.session.close)
+        self._jobs.put(None)
+
+    def _call(self, fn):
+        import queue
+
+        result: "queue.Queue" = queue.Queue()
+
+        def run():
+            try:
+                result.put((True, fn()))
+            except BaseException as exc:
+                result.put((False, exc))
+
+        self._jobs.put(run)
+        ok, value = result.get()
+        if not ok:
+            raise value
+        return value
+
+    def _work(self) -> None:
+        while True:
+            job = self._jobs.get()
+            if job is None:
+                return
+            job()
+
+
+def _open_mlx(path: str, draft):
+    from ..backends.mlx_stream import MlxSession
+
+    return MlxSession(path, draft=draft)
+
+
 def open_engine(path: str, on_step=None, settings=None) -> ChatEngine:
     from ..backends.gguf_files import is_gguf
+    from ..backends.mlx_stream import is_mlx_model
 
+    if Path(path).is_dir() and is_mlx_model(path):
+        return MlxChat(path, on_step=on_step, settings=settings)
     if Path(path).is_file() and is_gguf(path):
         return GgufChat(path, on_step=on_step, settings=settings)
     return TorchChat(path, on_step=on_step, settings=settings)
