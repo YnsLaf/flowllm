@@ -160,9 +160,25 @@ sides, order A, B, B, A):
   hit rate 0.850 against 0.855, 53 experts per layer. Slower.
 
 At 38 experts per layer, a quarter of the chosen experts miss, about 240 MB
-read per token, and each layer waits for its reads. Reading the next
-layer's likely experts while the current one computes is the next thing
-to try.
+read per token, and each layer waits for its reads.
+
+- **Reading the next layer's experts ahead.** Each MoE layer asked the next
+  layer's router with its own input, rescaled from its RMS norm to the next
+  one's (`x * w_next / w_this`), and started reading the guessed experts
+  while the GPU computed. The guesses were good: 87 to 88 % of the experts
+  read ahead were then used, and the hit rate rose from 0.73 to 0.86 (35
+  experts per layer) and from 0.82 to 0.89 (47). It was still slower:
+  10.51 and 10.68 against 12.73 and 12.76 tok/s with 35 per layer, 13.55
+  and 13.13 against 16.49 and 16.53 with 47. Giving the guessed reads
+  threads of their own and waiting only for the experts a layer uses
+  changed nothing (10.58 and 10.74 against 12.64 and 12.69). The guess
+  alone, without reading, cost nothing (12.59 and 12.52 against 12.68 and
+  12.03). So the reads themselves cost: one in eight was not needed, and
+  they ran alongside the reads a layer was waiting for, while the GPU work
+  they could hide is only about half a millisecond per layer. The first
+  version also showed that refilling a slot before MLX had run the lazily
+  built computation of the previous token can corrupt the output, which
+  the logits test caught.
 
 At the end of the run, the self-test prints flowllm, llama.cpp and Ollama
 one under the other, with tokens per second, words per second (the words
