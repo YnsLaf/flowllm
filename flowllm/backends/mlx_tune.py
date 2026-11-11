@@ -12,7 +12,7 @@ stopped at critical memory pressure or when swap grows, and a candidate
 that raised the pressure or swapped at all is never chosen. Generation is
 greedy, and a candidate must produce the same text as the defaults, so a
 switch that changes the answer cannot win on speed. At the end the winner
-and the defaults run once more back to back, so a Mac that warmed up during
+and the defaults run once more, defaults-winner-winner-defaults, so a Mac that warmed up during
 the search does not decide the result.
 
 The result is stored per machine and model in ``~/.cache/flowllm/tuned.json``
@@ -161,11 +161,25 @@ def _pressure() -> int:
         return 1
 
 
-def run_trial(model_dir: str | Path, knobs: Knobs, prompts=PROMPTS, tokens: int = TOKENS, timeout: float = 600) -> Trial:
+def run_trial(
+    model_dir: str | Path,
+    knobs: Knobs,
+    prompts=PROMPTS,
+    tokens: int = TOKENS,
+    *,
+    available_bytes: int | None = None,
+    timeout: float = 600,
+) -> Trial:
     """Run one candidate in a child process and watch its memory from here."""
     import psutil
 
-    request = {"model": str(model_dir), "knobs": asdict(knobs), "prompts": list(prompts), "tokens": tokens}
+    request = {
+        "model": str(model_dir),
+        "knobs": asdict(knobs),
+        "prompts": list(prompts),
+        "tokens": tokens,
+        "available_bytes": available_bytes,
+    }
     swap_start = psutil.swap_memory().used
     child = subprocess.Popen(
         [sys.executable, "-m", "flowllm.backends.mlx_tune", "--worker", json.dumps(request)],
@@ -226,6 +240,7 @@ def _worker(request: dict) -> None:
         draft=knobs.draft if knobs.draft and knobs.draft_k else "none",
         draft_k=max(1, knobs.draft_k),
         reserve_bytes=int(knobs.reserve_gb * 1024**3),
+        available_bytes=request.get("available_bytes"),
         workers=knobs.workers,
         use_tuned=False,
     )
@@ -296,15 +311,20 @@ def tune(model_dir: str | Path, *, report=print, prompts=PROMPTS, tokens: int = 
     ``runner`` runs one candidate; tests pass a fake one.
     """
     from . import mlx_experts
-    from .mlx_stream import DRAFT_K, pick_draft, scan_mlx
+    from .mlx_stream import DRAFT_K, available_memory, draft_candidates, scan_mlx
 
     moe = mlx_experts.is_moe(model_dir)
     base = defaults_for(model_dir)
     floor = min_reserve_gb if min_reserve_gb is not None else (MOE_MIN_RESERVE_GB if moe else DENSE_MIN_RESERVE_GB)
     trials: list[Trial] = []
+    # Free memory is read once, here, and every candidate plans with it.
+    # Read in each child, it drifted while the previous child's memory came
+    # back: the same settings got 48 expert slots in one trial and 59 in
+    # another, and that, not the setting, decided which was faster.
+    available = available_memory(moe)
 
     def measure(knobs: Knobs) -> Trial:
-        trial = runner(model_dir, knobs, prompts, tokens)
+        trial = runner(model_dir, knobs, prompts, tokens, available_bytes=available)
         if trials and trials[0].text and trial.text:
             trial.agreement = round(agreement(trials[0].text, trial.text), 3)
         trials.append(trial)
@@ -332,25 +352,52 @@ def tune(model_dir: str | Path, *, report=print, prompts=PROMPTS, tokens: int = 
         if _faster(trial, best):
             best = trial
 
-    # 3. A draft model, if one with the same tokenizer is on disk.
-    draft = best.knobs.draft or (str(found) if (found := pick_draft(model_dir, scan_mlx())) else None)
-    if draft:
-        for k in sorted({0, 2, DRAFT_K, DRAFT_K + 2} - {best.knobs.draft_k if best.knobs.draft else 0}):
-            trial = measure(Knobs(best.knobs.reserve_gb, best.knobs.workers, draft if k else None, k))
-            if _faster(trial, best):
-                best = trial
+    # 3. Every draft model with the same tokenizer that is on disk, at a few
+    #    k, and no draft at all. A draft's memory comes out of the budget.
+    drafts = [str(path) for path in draft_candidates(model_dir, scan_mlx())]
+    if best.knobs.draft and best.knobs.draft not in drafts:
+        drafts.append(best.knobs.draft)
+    options = [(path, k) for path in drafts for k in (2, DRAFT_K, DRAFT_K + 2)]
+    if drafts:
+        options.append((None, 0))
+    start = best.knobs
+    for path, k in options:
+        knobs = Knobs(start.reserve_gb, start.workers, path, k)
+        if knobs == best.knobs or (path is None and not start.draft):
+            continue
+        trial = measure(knobs)
+        if _faster(trial, best):
+            best = trial
 
-    # 4. The winner against the defaults once more, back to back.
+    # 4. The winner against the defaults once more, in the order defaults,
+    #    winner, winner, defaults. A fanless Mac slows down over a search:
+    #    the defaults went from 24.6 to 22.3 tok/s in one, and run in that
+    #    order a steady slowdown costs both sides the same.
     if best is not reference:
-        again_base = measure(base)
-        again_best = measure(best.knobs)
-        if not (again_best.usable and again_base.tokens_per_second and again_best.tokens_per_second > again_base.tokens_per_second * (1 + MIN_GAIN)):
-            report("The defaults were as fast in the final check; keeping them.")
-            best = again_base if again_base.safe else reference
-        else:
-            best = again_best
-            reference = again_base
+        first = measure(base)
+        winner = [measure(best.knobs), measure(best.knobs)]
+        last = measure(base)
+        defaults = _mean([first, last])
+        challenger = _mean(winner)
+        if defaults is None:
+            return None, first if not first.safe else last, trials
+        if challenger is not None and challenger.tokens_per_second > defaults.tokens_per_second * (1 + MIN_GAIN):
+            return challenger, defaults, trials
+        report("The defaults were as fast in the final check; keeping them.")
+        return defaults, defaults, trials
     return best, reference, trials
+
+
+def _mean(runs: list[Trial]) -> Trial | None:
+    """One trial standing for several runs of the same settings, or None if one failed."""
+    if not all(run.usable for run in runs):
+        return None
+    merged = Trial(runs[0].knobs, text=runs[0].text, detail=runs[-1].detail, agreement=min((run.agreement for run in runs if run.agreement is not None), default=None))
+    merged.tokens_per_second = round(sum(run.tokens_per_second for run in runs) / len(runs), 3)
+    merged.ttft_seconds = runs[-1].ttft_seconds
+    merged.worst_pressure = max(run.worst_pressure for run in runs)
+    merged.swap_growth_bytes = max(run.swap_growth_bytes for run in runs)
+    return merged
 
 
 def entry_for(best: Trial, defaults: Trial, trials: list[Trial]) -> dict:
