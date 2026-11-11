@@ -577,6 +577,7 @@ function renderStrip(chat) {
   if (chat.experts_cached) parts.push(`experts: ${chat.experts_cached} cached, the rest read from the SSD when a word needs them`);
   parts.push(`runs on ${chat.backend}`);
   if (chat.draft) parts.push(`${chat.draft.split("/").pop()} guesses ahead`);
+  if (chat.tuned) parts.push("settings tuned on this Mac");
   $("strip-text").textContent = parts.join("; ") + ".";
 }
 

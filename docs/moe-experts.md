@@ -88,6 +88,11 @@ same setup with the 32B ran macOS out of memory.
 Code needs other experts than chat: the Python prompt has the lowest hit
 rate and speed in every run.
 
+A draft model makes this model slower: Qwen3-0.6B and Qwen3-1.7B gave 14 to
+24 tok/s at k = 2 to 6, against 27 without a draft (greedy, measured by
+`flowllm tune`, see [tune.md](tune.md)). A token of this model is already
+cheap, so the draft stays off by default for MoE models.
+
 ## Other projects
 
 Two projects were named as comparisons:
@@ -111,8 +116,6 @@ Two projects were named as comparisons:
 
 ## Not done yet
 
-- A draft model for the MoE model. Checking several guesses at once touches
-  more experts, so it is off by default until it is measured.
 - Reading the next layer's experts while the current one runs. The router of
   the next layer needs this layer's output, so it would have to be a guess.
 - A smarter eviction rule than least recently used, or a pinned hot set like
