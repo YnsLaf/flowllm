@@ -117,6 +117,14 @@ llama.cpp's speed depends on how much of the file is in the page cache:
 the same row gave 10.25, 10.44 and 15.24 tok/s in three earlier runs with
 one timed answer, which is why it now gets the faster of two.
 
+One run on the same Mac reported llama.cpp at 56.00 tok/s with no prompt
+time, for an answer that took 16.9 s from outside; the same command gave
+15.1 to 15.6 tok/s in five runs here, and the cause was not found because
+the report did not keep llama.cpp's output. The row now keeps its timing
+lines, and drops a rate whose eval line counts fewer than four tokens or
+takes longer than the run itself. A later self-test: flowllm 28.21 tok/s
+(first token 0.54 s), llama.cpp 15.19 (3.98 s).
+
 **Ollama is not run on a 16 GB Mac.** It loads the file in its own server
 process. With `num_gpu 0`, swap grew by 3.3, 3.2 and 4.2 GB within seconds
 of the load in three runs, and a watch on the self-test's side cannot stop a

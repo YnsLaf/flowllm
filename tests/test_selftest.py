@@ -187,6 +187,18 @@ def test_big_moe_runs_flowllm_mlx_against_both_tools_on_the_same_chat_prompt():
     assert selftest.MOE_CHAT.endswith("<|im_start|>assistant\n") and selftest.PROMPT in selftest.MOE_CHAT
 
 
+def test_a_llama_eval_line_must_fit_its_own_run():
+    from flowllm import selftest
+
+    line = "common_perf_print:        eval time =    3225.92 ms /    50 runs   (   64.52 ms per token,    15.50 tokens per second)\n"
+    prompt = "common_perf_print: prompt eval time =    4188.90 ms /    19 tokens (  220.47 ms per token,     4.54 tokens per second)\n"
+    assert selftest.plausible_llama_eval(prompt + line, elapsed=17.0)
+    # Longer than the whole run, or one token: not a decode rate.
+    assert not selftest.plausible_llama_eval(prompt + line, elapsed=3.0)
+    assert not selftest.plausible_llama_eval("eval time =      17.86 ms /     1 runs   (   17.86 ms per token,    56.00 tokens per second)", 17.0)
+    assert not selftest.plausible_llama_eval(prompt, elapsed=17.0)
+
+
 def test_ollama_skips_the_moe_row_where_it_swapped():
     from flowllm import selftest
 
