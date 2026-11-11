@@ -903,11 +903,21 @@ def _compare(job: Job) -> dict:
         _capture_split(command, timeout=2400)
         timed = 2
     best = None
+    timings = []
     for _ in range(timed):
         started = time.perf_counter()
         answer, log = _capture_split(command, timeout=2400 if _cpu_only(job) else 600)
         elapsed = time.perf_counter() - started
-        rate, first = parse_llama_timings(_strip_ansi(log))
+        clean_log = _strip_ansi(log)
+        rate, first = parse_llama_timings(clean_log)
+        if moe:
+            # One self-test on the M5 reported 56 tok/s with no prompt line
+            # for an answer that took 16.9 s; the same command gave 15.1 to
+            # 15.6 in every run here. Keep the lines, and drop a rate the
+            # run's own clock cannot hold.
+            timings.append([line.split("perf_print:")[-1].strip() for line in clean_log.splitlines() if "time =" in line])
+            if not plausible_llama_eval(clean_log, elapsed):
+                rate = None
         if best is None or (rate or 0) > (best[2] or 0):
             best = (answer, elapsed, rate, first)
     answer, elapsed, tok_s, ttft = best
@@ -920,7 +930,7 @@ def _compare(job: Job) -> dict:
         measured = _llama_bench(bench, model, job.tokens, cpu_only=_cpu_only(job))
         tok_s = measured[0] if measured[0] is not None else tok_s
         ttft = measured[1] if measured[1] is not None else ttft
-    return {
+    result = {
         "status": "ok" if text else "failed",
         "seconds": elapsed,
         "text": clean[:400],
@@ -934,6 +944,24 @@ def _compare(job: Job) -> dict:
             "ttft_seconds": ttft,
         },
     }
+    if timings:
+        result["timings"] = timings
+        if text and tok_s is None:
+            result["note"] = "no timed answer had a timing line its own clock could hold; see timings"
+    return result
+
+
+def plausible_llama_eval(text: str, elapsed: float) -> bool:
+    """Whether llama.cpp's eval line fits the run it came from.
+
+    The line must count at least a few tokens, and its time cannot be
+    longer than the whole run as measured from outside.
+    """
+    match = re.search(r"(?<!prompt )eval time =\s+([\d.]+)\s+ms\s*/\s*(\d+)\s+(?:runs|tokens)", text or "")
+    if not match:
+        return False
+    milliseconds, runs = float(match.group(1)), int(match.group(2))
+    return runs >= 4 and 0 < milliseconds / 1000.0 <= elapsed
 
 
 def _kind(job: Job) -> str:
