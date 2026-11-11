@@ -257,6 +257,7 @@ def run_suite(
     dest: Path | None = None,
     cache: Path | None = None,
     banner: bool = True,
+    wait_for_memory: bool = True,
     out=None,
     jobs: list[Job] | None = None,
     prepare_fn=None,
@@ -334,6 +335,11 @@ def run_suite(
         _print_environment(out, report["environment"])
         report["disk"] = disk_report(root, quick)
         _print_disk(out, report["disk"], quick)
+        if big and _big_size(big) == "moe" and wait_for_memory:
+            from .memory_prep import prepare_memory
+
+            # flowllm's MoE speed follows the memory free when it loads.
+            report["free_at_start_bytes"] = prepare_memory(out)
 
         if big:
             # The big rows are GGUF files on llama.cpp. The Metal check is for

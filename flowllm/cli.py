@@ -24,8 +24,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.command is None:
         welcome(console(), animate=False if args.no_banner else None, clear=not args.no_banner)
         return 0
+    from .title import TitleStatus
+
     try:
-        return args.func(args)
+        with TitleStatus():
+            return args.func(args)
     except KeyboardInterrupt:
         console().print("\n[dim]stopped[/dim]")
         return 130
@@ -173,6 +176,7 @@ def build_parser() -> _Parser:
     selftest.add_argument("--repeats", type=int, default=3)
     selftest.add_argument("--tokens", type=int, default=16)
     selftest.add_argument("--dest", default=str(Path.home() / "flowllm-results"), help="directory for the zip")
+    selftest.add_argument("--no-wait", action="store_true", help="--big moe: start without freeing memory first")
     selftest.set_defaults(func=cmd_selftest)
 
     ui = sub.add_parser("ui", parents=[common], help="open the local web page: chat, models, benchmarks, settings")
@@ -190,6 +194,7 @@ def build_parser() -> _Parser:
     )
     tune.add_argument("model", help="an MLX model (folder or mlx:owner/name), or a prepared model directory")
     tune.add_argument("--min-reserve", type=float, default=None, help="MLX: never leave macOS less than this many GB")
+    tune.add_argument("--no-wait", action="store_true", help="MLX: start without freeing memory first")
     tune.add_argument("--prompt", default="Explain what a transformer layer does in two short sentences.")
     tune.add_argument("--tokens", type=int, default=8)
     tune.add_argument("--min-agreement", type=float, default=0.9)
@@ -546,6 +551,7 @@ def cmd_selftest(args) -> int:
         tokens=max(1, args.tokens),
         dest=Path(args.dest),
         banner=not args.no_banner,
+        wait_for_memory=not args.no_wait,
     )
     return 0 if report.get("zip") else 1
 
@@ -601,7 +607,12 @@ def _tune_mlx(args, path: Path, out) -> int:
     from .backends.mlx_tune import STORE_PATH, entry_for, save_tuned, tune
 
     out.print(f"[{ACCENT}]tune[/]  {repo_name(path)}")
-    out.print("[dim]Each setting runs in its own process, greedy, 3 prompts. Close large apps first.[/dim]\n")
+    out.print("[dim]Each setting runs in its own process, greedy, 3 prompts.[/dim]")
+    if not args.no_wait:
+        from .memory_prep import prepare_memory
+
+        prepare_memory(out)
+    out.print()
     best, defaults, trials = tune(path, report=out.print, min_reserve_gb=args.min_reserve)
     if best is None:
         out.print("[red]The defaults themselves were not safe here. Close other apps and run tune again.[/red]")

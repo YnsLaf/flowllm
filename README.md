@@ -141,6 +141,8 @@ A GGUF goes to llama.cpp automatically. Everything else goes to the flowllm engi
 | `bench` | Time the flowllm engine against transformers and AirLLM. |
 | `predictor` | Fit the optional FFN neuron predictor (experimental). |
 
+While a command runs, the terminal's title shows CPU, memory, swap and memory pressure (`FLOWLLM_NO_TITLE=1` turns it off). Before `tune` on an MLX model and `selftest --big moe`, flowllm unloads models Ollama keeps in memory, lists the apps that use the most, and waits until 10 GB are free or you press Enter (`--no-wait` skips this). It never closes other apps.
+
 `chat` understands `/exit` and `/clear`. Useful flags: `--temperature 0` for greedy decoding, `--max-ram 6GB` to cap the memory budget, `--gpu-layers` and `--n-ctx` for a GGUF.
 
 ## How the flowllm engine decides what to load
