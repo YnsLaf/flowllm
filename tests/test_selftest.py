@@ -199,6 +199,58 @@ def test_a_llama_eval_line_must_fit_its_own_run():
     assert not selftest.plausible_llama_eval(prompt, elapsed=17.0)
 
 
+def test_llama_timings_with_decimal_commas_are_read_whole():
+    from flowllm import selftest
+
+    # From a self-test in a German terminal.
+    log = (
+        "common_perf_print: prompt eval time =    4084,24 ms /    20 tokens (  204,21 ms per token,     4,90 tokens per second)\n"
+        "common_perf_print:        eval time =    2890,95 ms /    49 runs   (   59,00 ms per token,    16,95 tokens per second)\n"
+    )
+    tok_s, ttft = selftest.parse_llama_timings(log)
+    assert tok_s == 16.95
+    assert abs(ttft - 4.08424) < 1e-9
+    assert selftest.plausible_llama_eval(log, elapsed=17.15)
+    assert selftest.parse_llama_timings(log.replace(",", "."))[0] == 16.95
+
+
+def test_the_comparison_lists_flowllm_then_llama_then_ollama_with_words_per_second(tmp_path):
+    from flowllm import selftest
+
+    steps = [
+        {"name": "mps-check", "status": "skipped"},
+        {"name": "compare ollama-moe", "status": "skipped", "reason": "not run: Ollama loads ... long", "short": "not run: swaps"},
+        {"name": "compare llama.cpp-moe", "status": "ok", "bench": {"tokens_per_second": 15.0, "ttft_seconds": 4.0, "words_per_second": 11.25}},
+        {"name": "bench moe-mlx", "status": "ok", "bench": {"tokens_per_second": 30.0, "ttft_seconds": 0.5, "words_per_second": 22.5}},
+    ]
+    rows = selftest.versus_rows(steps)
+    assert [row["engine"] for row in rows] == ["flowllm", "llama.cpp", "Ollama"]
+    assert rows[1]["flowllm_faster"] == 2.0
+    assert rows[2]["note"].startswith("not run")
+    out = Console(file=io.StringIO(), width=120)
+    selftest._print_versus(out, steps)
+    text = out.file.getvalue()
+    assert text.index("flowllm") < text.index("llama.cpp") < text.index("Ollama")
+    assert "22.5" in text and "2.0× faster" in text
+    summary = selftest.write_summary(tmp_path, {"big": "moe", "steps": steps}).read_text(encoding="utf-8")
+    assert "| flowllm | 22.5 | 30.0 | 0.50 s |" in summary
+
+
+def test_words_per_second_scales_the_token_rate_by_the_answer():
+    from flowllm import selftest
+
+    assert selftest.words_per_second(20.0, 30, 40) == 15.0
+    assert selftest.words_per_second(None, 30, 40) is None
+    assert selftest.llama_eval_tokens("eval time =    3225.92 ms /    50 runs   (   64.52 ms per token,    15.50 tokens per second)") == 50
+
+
+def test_llama_runs_with_a_decimal_point_locale():
+    from flowllm import selftest
+
+    out, _err = selftest._capture_split([sys.executable, "-c", "import os; print(os.environ.get('LC_ALL'))"], timeout=30)
+    assert out.strip() == "C"
+
+
 def test_ollama_skips_the_moe_row_where_it_swapped():
     from flowllm import selftest
 

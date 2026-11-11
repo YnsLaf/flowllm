@@ -213,7 +213,7 @@ def run_trial(
     trial.tokens_per_second = result.get("tokens_per_second")
     trial.ttft_seconds = result.get("ttft_seconds")
     trial.text = result.get("text", "")
-    trial.detail = {key: result[key] for key in ("slots", "hit_rate", "peak_gb") if key in result}
+    trial.detail = {key: result[key] for key in ("slots", "hit_rate", "peak_gb", "tokens", "words") if key in result}
     return trial
 
 
@@ -250,11 +250,13 @@ def _worker(request: dict) -> None:
         pass
     decoded = 0
     seconds = 0.0
+    generated = 0
     ttfts = []
     texts = []
     for prompt in request["prompts"]:
         texts.append("".join(session.chat([{"role": "user", "content": prompt}], tokens, temperature=0.0)))
         last = session.last
+        generated += last.get("tokens") or 0
         if last.get("tokens_per_second"):
             decoded += last["tokens"] - 1
             seconds += (last["tokens"] - 1) / last["tokens_per_second"]
@@ -264,6 +266,8 @@ def _worker(request: dict) -> None:
         "tokens_per_second": round(decoded / seconds, 3) if seconds else None,
         "ttft_seconds": round(sum(ttfts) / len(ttfts), 3) if ttfts else None,
         "text": "\n\n".join(texts),
+        "tokens": generated,
+        "words": sum(len(text.split()) for text in texts),
         "slots": info.get("experts_cached"),
         "hit_rate": info.get("expert_hit_rate"),
         "peak_gb": round(mx.get_peak_memory() / 2**30, 2),
