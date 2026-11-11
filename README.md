@@ -43,7 +43,9 @@
 
 After `flowllm tune`, with 11.6 GB free at the start, the self-test (`flowllm selftest --big moe`, greedy, 64 tokens) measured flowllm at **30.6 tok/s** (26.9 words/s) against **19.5** (16.8 words/s) for llama.cpp on the CPU (the faster of two warm runs), with the first token after 0.49 s against 3.76 s. With less memory free flowllm's expert cache is smaller and llama.cpp can be faster (13.5 against 17.8 tok/s with 34 experts per layer), so the self-test now frees memory first. Ollama is not run on a 16 GB Mac: it swapped by 3.2 to 4.2 GB within seconds of loading this file.
 
-How it works, the memory sweep, and the two projects it was compared with: [`docs/moe-experts.md`](docs/moe-experts.md).
+Three checks on that result, same Mac: llama.cpp with layers on the GPU is slower (2.8 tok/s with 8 layers) or unsafe (critical memory pressure with 16), so its CPU setting is its best here; against a GGUF of the same size (Q4_0, 17.38 GB) flowllm ran at 25.7 tok/s and llama.cpp at 16.6; and over five minutes without a break flowllm settled at 19 to 20 tok/s while llama.cpp fell from 14.9 to about 5 words per second.
+
+How it works, the memory sweep, these checks, and the two projects it was compared with: [`docs/moe-experts.md`](docs/moe-experts.md).
 
 `flowllm tune` then measures the engine's switches on your Mac and keeps the fastest safe set. On the M5 it gave this model 1 GB more for its experts: **+12 %**, 22.19 to 24.87 tok/s, greedy, in a final check that cancels the Mac warming up. It also tried two small draft models: both made this model slower (k = 2: 23.6 and 21.9 against 27.2 tok/s). How the search stays safe and correct: [`docs/tune.md`](docs/tune.md).
 
