@@ -27,7 +27,16 @@
 
 ## The result so far
 
-A 32B model is larger than a 16 GB MacBook Air's whole memory. flowllm runs it about **4x faster than Ollama**, on the same file:
+A 32B model is larger than a 16 GB MacBook Air's whole memory. On flowllm's MLX engine it answers at **about one token per second**, fast enough to chat with:
+
+| Qwen2.5-32B, 4-bit, MacBook Air M5 16 GB | tok/s | how |
+|---|---:|---|
+| **flowllm, MLX engine** | **0.8 to 1.8** in German chat, 0.82 greedy benchmark | GPU, layers streamed from the SSD, 1.5B draft model |
+| flowllm, llama.cpp engine | 0.177 to 0.195 | CPU, file streamed ahead |
+| llama.cpp | 0.050 | its fastest setting that finished |
+| Ollama | 0.047 | default settings |
+
+Details and every run, including the ones that failed: [`docs/mlx-streaming.md`](docs/mlx-streaming.md). The older llama.cpp-engine comparison on the same GGUF file:
 
 | Qwen2.5-32B Q4_K_M, 19.85 GB, MacBook Air M5 16 GB | tok/s | seconds per word |
 |---|---:|---:|
@@ -48,7 +57,11 @@ That is still slow. A long answer takes minutes, not seconds. For models that fi
 
 All rows are measured, not estimated. Reports, settings, and the runs that failed are on the [progress page](docs/progress.md). The 32B method and every variant that was tried are in [`docs/llamacpp-backend.md`](docs/llamacpp-backend.md).
 
-## How the 32B run works
+## How the 32B runs on 16 GB
+
+**MLX engine (fastest).** An MLX model folder runs on Apple's GPU. The first layers that fit stay in memory. Two threads read the remaining layers straight from the SSD into a fixed set of buffers, three layers ahead, past the page cache. A small model of the same family (Qwen2.5-1.5B) guesses the next four tokens, and one pass of the 32B checks them all. Per layer the GPU needs 2 to 7 ms and the SSD 47 ms, so the read sets the pace, and every accepted guess saves a whole read of the model.
+
+**llama.cpp engine (for GGUF files):**
 
 llama.cpp and Ollama map the model file and let macOS load pieces of it when a layer needs them, 16 KB at a time. For a file larger than RAM that happens again for every word. llama.cpp's 25 seconds per word for 19.85 GB works out to about 0.8 GB/s, on an SSD that measured 7 GB/s in large requests.
 
@@ -75,6 +88,8 @@ flowllm ui
 `flowllm ui` opens a local page with chat, your models, downloads, benchmarks, and settings. From the terminal:
 
 ```bash
+pip install "mlx-lm==0.29.1"                   # for MLX models on Apple Silicon
+flowllm chat mlx:mlx-community/Qwen2.5-32B-Instruct-4bit   # 32B, streamed, about 1 tok/s on 16 GB
 flowllm chat ollama:qwen2.5:7b                 # a model you already pulled with Ollama, used in place
 flowllm chat ~/models/some-model-Q4_K_M.gguf   # any GGUF file
 flowllm selftest --big 32b                     # the 32B comparison above (downloads 19.85 GB)
@@ -135,7 +150,7 @@ To add a run to the progress page: list the report in `docs/progress/runs.json`,
 
 ## Limitations
 
-- **32B is faster, not fast.** About 5 seconds per word without the draft. A profile shows the time in the CPU's matrix-vector kernels, not in waiting for the SSD.
+- **32B is usable, not fast.** About one token per second on the MLX engine, more for short ordinary answers, less for unusual text. It depends on free memory at load time.
 - **The draft model depends on heat.** It roughly doubles 32B speed on a cool Mac and was slower than no draft after several minutes of full load.
 - **Narrow measurements.** One MacBook Air M5 with 16 GB, one model family (Qwen2.5), short answers (8 to 16 tokens). The 32B Ollama row is one run from the day before; Ollama could not be run safely on the CPU. No CUDA machine has been measured.
 - **The flowllm engine is slower than llama.cpp** on a model that fits in memory: 4 against 25 tok/s on 7B.

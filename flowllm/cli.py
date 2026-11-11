@@ -350,6 +350,9 @@ def cmd_chat(args) -> int:
         show_banner(out, animate=out.is_terminal)
     from .backends.gguf_files import resolve as resolve_gguf
 
+    mlx_dir = _resolve_mlx(args.model)
+    if mlx_dir is not None and args.backend == "auto":
+        return _chat_mlx(args, mlx_dir, out)
     gguf = resolve_gguf(args.model) if args.backend != "flowllm" else None
     if args.backend == "llamacpp" and gguf is None:
         raise FileNotFoundError(f"{args.model} is not a GGUF file or an Ollama model (ollama:NAME:TAG).")
@@ -402,6 +405,57 @@ def cmd_chat(args) -> int:
             frac = sum(engine.stats.neuron_fraction) / len(engine.stats.neuron_fraction)
             out.print(f"[dim]sparsity  neurons {frac:.0%}  ffn cosine {avg:.3f}[/dim]")
     engine.close()
+    return 0
+
+
+def _resolve_mlx(source: str) -> Path | None:
+    """An MLX model folder, or ``mlx:owner/name`` for one in the Hugging Face cache."""
+    try:
+        from .backends.mlx_stream import is_mlx_model, repo_name, scan_mlx
+    except ImportError:
+        return None
+    if source.startswith("mlx:"):
+        wanted = source[len("mlx:"):]
+        return next((path for path in scan_mlx() if repo_name(path) == wanted), None)
+    path = Path(source).expanduser()
+    return path if path.is_dir() and is_mlx_model(path) else None
+
+
+def _chat_mlx(args, path: Path, out) -> int:
+    from .backends.mlx_stream import MlxSession, repo_name
+
+    session = MlxSession(path, draft=args.draft)
+    info = session.info()
+    out.print(
+        f"[{ACCENT}]mlx[/]  {repo_name(path)}  layers {info['in_memory']} in memory, {info['on_disk']} streamed"
+        + (f"  draft {info['draft']}" if info.get("draft") else "")
+    )
+    out.print("[dim]/exit  /clear[/dim]\n")
+    messages: list[dict] = []
+    while True:
+        try:
+            prompt = out.input("[bold]you[/]  ").strip()
+        except EOFError:
+            out.print()
+            break
+        if not prompt:
+            continue
+        if prompt in {"/exit", "/quit"}:
+            break
+        if prompt == "/clear":
+            messages.clear()
+            out.print("[dim]context cleared[/dim]")
+            continue
+        messages.append({"role": "user", "content": prompt})
+        out.print(f"[{ACCENT}]flowllm[/]  ", end="")
+        parts: list[str] = []
+        for piece in session.chat(messages, args.max_new_tokens, args.temperature, args.top_p):
+            parts.append(piece)
+            out.print(piece, end="")
+        rate = session.last.get("tokens_per_second")
+        out.print(f"\n[dim]{rate:.2f} tok/s[/dim]\n" if rate else "\n")
+        messages.append({"role": "assistant", "content": "".join(parts).strip()})
+    session.close()
     return 0
 
 

@@ -51,6 +51,8 @@ Author = "https://github.com/YnsLaf"
 [project.optional-dependencies]
 dev = ["pytest>=8"]
 llamacpp = ["llama-cpp-python>=0.3"]
+# mlx-lm 0.30+ needs transformers 5; the flowllm engine needs transformers 4.
+mlx = ["mlx>=0.20", "mlx-lm==0.29.1"]
 
 [project.scripts]
 flowllm = "flowllm.cli:main"
