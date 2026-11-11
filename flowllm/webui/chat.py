@@ -120,6 +120,7 @@ class MlxChat:
         import queue
 
         self._jobs: "queue.Queue" = queue.Queue()
+        self._cancelled = False
         self._thread = threading.Thread(target=self._work, name="flowllm-mlx", daemon=True)
         self._thread.start()
         if on_step:
@@ -133,9 +134,15 @@ class MlxChat:
         pieces: "queue.Queue" = queue.Queue()
         done = object()
 
+        self._cancelled = False
+
         def run():
             try:
                 for piece in self.session.chat(messages, max_new_tokens, temperature, top_p):
+                    # The worker would otherwise finish the whole answer
+                    # after the page stopped listening.
+                    if self._cancelled:
+                        break
                     pieces.put(piece)
             except BaseException as exc:  # handed to the caller's thread
                 pieces.put(exc)
@@ -149,6 +156,9 @@ class MlxChat:
             if isinstance(item, BaseException):
                 raise item
             yield item
+
+    def cancel(self) -> None:
+        self._cancelled = True
 
     def info(self) -> dict:
         return self.session.info()
@@ -210,6 +220,7 @@ class ChatSession:
         self._factory = factory or open_engine
         self._lock = threading.Lock()
         self._generating = threading.Lock()
+        self._cancel = threading.Event()
         self.engine: ChatEngine | None = None
         self.model_path: str | None = None
         self.state = "empty"  # empty | loading | ready | error
@@ -285,11 +296,14 @@ class ChatSession:
             raise RuntimeError("load a model first")
         if not self._generating.acquire(blocking=False):
             raise RuntimeError("still answering the previous message")
+        self._cancel.clear()
         try:
             started = time.perf_counter()
             first = None
             parts: list[str] = []
             for piece in engine.stream(messages, max_new_tokens, temperature, top_p):
+                if self._cancel.is_set():
+                    break
                 if first is None:
                     first = time.perf_counter()
                 parts.append(piece)
@@ -298,6 +312,17 @@ class ChatSession:
             self.last_stats = _stats(engine, "".join(parts), started, first, finished)
         finally:
             self._generating.release()
+
+
+    def stop(self) -> bool:
+        """End the answer in progress after its current token."""
+        if not self._generating.locked():
+            return False
+        self._cancel.set()
+        cancel = getattr(self.engine, "cancel", None)
+        if cancel is not None:
+            cancel()
+        return True
 
 
 def _stats(engine: ChatEngine, text: str, started: float, first: float | None, finished: float) -> dict:

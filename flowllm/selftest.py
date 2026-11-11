@@ -905,6 +905,9 @@ def _ollama_from_gguf(binary: str, job: Job) -> dict:
     if not model:
         return {"status": "failed", "reason": reason}
     tag = f"flowllm-selftest-{_kind(job)}"
+    # A run that was killed mid-way never reached its cleanup, and left a
+    # 19.9 GB copy of the 32B in Ollama's store. Clear any leftover first.
+    _capture([binary, "rm", tag], timeout=120)
     with tempfile.TemporaryDirectory() as scratch:
         modelfile = Path(scratch) / "Modelfile"
         modelfile.write_text(f"FROM {model}\n", encoding="utf-8")

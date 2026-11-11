@@ -36,7 +36,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
 
-COMMANDS = ("info", "prepare", "plan", "chat", "predictor", "bench", "mps-check", "selftest", "ui")
+COMMANDS = ("info", "prepare", "plan", "chat", "predictor", "bench", "mps-check", "selftest", "ui", "pull")
 
 
 class _Parser(argparse.ArgumentParser):
@@ -178,6 +178,11 @@ def build_parser() -> _Parser:
     ui.add_argument("--port", type=int, default=8642)
     ui.add_argument("--no-open", action="store_true", help="do not open a browser tab")
     ui.set_defaults(func=cmd_ui)
+
+    pull = sub.add_parser("pull", parents=[common], help="download a model repo, or one GGUF file, from Hugging Face")
+    pull.add_argument("repo", help="repo id, for example mlx-community/Qwen2.5-7B-Instruct-4bit")
+    pull.add_argument("--file", default=None, help="one file of the repo, for a GGUF repo with several quantizations")
+    pull.set_defaults(func=cmd_pull)
 
     tune = sub.add_parser("tune", parents=[common], help="try a few switches and keep the fast accurate one")
     tune.add_argument("model", help="prepared model directory")
@@ -537,6 +542,19 @@ def cmd_selftest(args) -> int:
         banner=not args.no_banner,
     )
     return 0 if report.get("zip") else 1
+
+
+def cmd_pull(args) -> int:
+    from huggingface_hub import hf_hub_download, snapshot_download
+
+    out = console()
+    out.print(f"[{ACCENT}]pull[/]  {args.repo}" + (f"  {args.file}" if args.file else ""))
+    if args.file:
+        path = hf_hub_download(args.repo, args.file)
+    else:
+        path = snapshot_download(args.repo)
+    out.print(f"[{ACCENT}]done[/]  {path}")
+    return 0
 
 
 def cmd_ui(args) -> int:
