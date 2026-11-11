@@ -300,6 +300,9 @@ class LlamaCppSession:
         loader=None,
         perf_reader=None,
         budget: tuple[int, bool] | None = None,
+        draft: str | Path | None = "auto",
+        draft_k: int | None = None,
+        draft_loader=None,
     ):
         path = Path(path)
         if not path.is_file():
@@ -338,7 +341,17 @@ class LlamaCppSession:
             repack = no_weight_repack() if loader is None else contextlib.nullcontext()
         else:
             repack = contextlib.nullcontext()
+        self.draft = None
         try:
+            extra = {}
+            if streaming:
+                # Speculative decoding was measured only on the stream plan,
+                # where a pass costs the same for one token or nine.
+                self.draft = self._open_draft(path, draft, draft_k, draft_loader)
+                if self.draft is not None:
+                    extra["draft_model"] = self.draft
+            self.plan["draft"] = str(self.draft.path) if self.draft is not None else None
+            self.plan["draft_k"] = self.draft.k if self.draft is not None else None
             with repack:
                 self.llm = factory(
                     model_path=str(path),
@@ -347,11 +360,22 @@ class LlamaCppSession:
                     use_mlock=bool(self.plan["use_mlock"]),
                     n_ctx=int(n_ctx),
                     verbose=False,
+                    **extra,
                 )
         except BaseException:
-            if self.streamer is not None:
-                self.streamer.stop()
+            self._close_helpers()
             raise
+
+    @staticmethod
+    def _open_draft(path: Path, draft, draft_k, draft_loader):
+        from .draft import DRAFT_K, SmallModelDraft, find_draft
+
+        if draft is None or str(draft).lower() == "none":
+            return None
+        chosen = find_draft(path) if str(draft).lower() == "auto" else Path(draft)
+        if chosen is None:
+            return None
+        return SmallModelDraft(chosen, k=draft_k or DRAFT_K, loader=draft_loader)
 
     def chat(
         self,
@@ -381,8 +405,13 @@ class LlamaCppSession:
         return len(self.llm.tokenize(text.encode("utf-8"), add_bos=False, special=False))
 
     def perf(self) -> tuple[float | None, float | None]:
-        """tok/s and TTFT of the last call, from llama.cpp's own counters."""
-        return self._perf(self.llm)
+        """tok/s and TTFT of the last call, from llama.cpp's own counters.
+
+        With a draft model the counters include rejected guesses, so the
+        rate is withheld rather than reported too high.
+        """
+        tok_s, ttft = self._perf(self.llm)
+        return (None if self.draft is not None else tok_s), ttft
 
     def generate(self, prompt: str, max_new_tokens: int, temperature: float = 0.0) -> dict:
         # Drop the cached prompt, so a repeat measures prompt eval again.
@@ -390,6 +419,8 @@ class LlamaCppSession:
         if reset is not None:
             reset()
         reset_perf(self.llm)
+        if self.draft is not None:
+            return self._generate_with_draft(prompt, max_new_tokens, temperature)
         started = time.perf_counter()
         result = self.llm(
             prompt,
@@ -410,23 +441,56 @@ class LlamaCppSession:
         tok_s, ttft = self._perf(self.llm)
         if tok_s is None and completion_tokens and elapsed > 0:
             tok_s = completion_tokens / elapsed
+        return self._result(text, elapsed, completion_tokens, tok_s, ttft)
+
+    def _generate_with_draft(self, prompt: str, max_new_tokens: int, temperature: float) -> dict:
+        """Time a drafted generation by the clock.
+
+        llama.cpp counts every verify pass as prompt evaluation and every
+        rejected guess as a generated token, so its counters made a 0.5 tok/s
+        run look like 22 tok/s. The first streamed piece marks TTFT; the
+        rate is the tokens after it over the time after it.
+        """
+        started = time.perf_counter()
+        first = None
+        pieces = []
+        for chunk in self.llm(
+            prompt, max_tokens=int(max_new_tokens), temperature=float(temperature), echo=False, stream=True
+        ):
+            if first is None:
+                first = time.perf_counter()
+            pieces.append(str((chunk.get("choices") or [{}])[0].get("text") or ""))
+        elapsed = time.perf_counter() - started
+        text = "".join(pieces)
+        tokens = len(self.llm.tokenize(text.encode("utf-8"), add_bos=False, special=False)) if text else 0
+        ttft = (first - started) if first is not None else None
+        decode = elapsed - ttft if ttft is not None else 0.0
+        tok_s = (tokens - 1) / decode if tokens > 1 and decode > 0 else None
+        return self._result(text, elapsed, tokens, tok_s, ttft)
+
+    def _result(self, text, elapsed, tokens, tok_s, ttft) -> dict:
         return {
             "status": "ok",
             "text": text,
             "seconds": elapsed,
-            "new_tokens": completion_tokens,
+            "new_tokens": tokens,
             "tokens_per_second": tok_s,
             "ttft_seconds": ttft,
             "plan": dict(self.plan),
         }
 
     def close(self) -> None:
-        if self.streamer is not None:
-            self.streamer.stop()
-            self.streamer = None
+        self._close_helpers()
         closer = getattr(self.llm, "close", None)
         if closer is not None:
             closer()
+
+    def _close_helpers(self) -> None:
+        if self.streamer is not None:
+            self.streamer.stop()
+            self.streamer = None
+        if self.draft is not None:
+            self.draft.close()
 
 
 def _default_loader(**kwargs):

@@ -64,18 +64,20 @@ Reports: `mac-20261110-210309`.
   <img src="../assets/progress/versus_32b_light.png" alt="Qwen2.5-32B Q4_K_M (19.85 GB) on Apple M5, 16 GB: larger than RAM" width="920">
 </picture>
 
-The 32B file is 19.85 GB, more than the whole 16 GB of RAM. llama.cpp and Ollama fault the file in on
+llama.cpp ran with its fastest setting that finished (CPU from the mapped file, no repack). Its direct-I/O
+mode and its all-GPU default both ran out of memory. Ollama could not be run safely the second day, so its
+number is from the day before. The 32B file is 19.85 GB, more than the whole 16 GB of RAM. They fault the file in on
 demand, 16 KB at a time, which measured about 0.8 GB/s on an SSD that reads 7 GB/s sequentially.
 flowllm runs the blocks on the CPU from file-backed pages and reads the file ahead of the compute in
 32 MB requests. Memory pressure stayed normal for the whole flowllm run. Running all blocks on the GPU
 instead ran macOS out of memory, so flowllm does not do that above Metal's working-set limit.
 
-Reports: `mac-20261110-211533`, `mac-20261110-215949`.
+Reports: `mac-20261110-211533`, `mac-20261111-144053`.
 
 | backend | tok/s | time to first token |
 |---|---|---|
-| flowllm on llama.cpp | 0.18 ± 0.03 | 9.35 s |
-| llama.cpp | 0.04 | 34.01 s |
+| flowllm on llama.cpp | 0.18 ± 0.03 | 15.03 s |
+| llama.cpp | 0.05 | 22.71 s |
 | Ollama | 0.05 | 29.18 s |
 
 <picture>

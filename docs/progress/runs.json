@@ -47,10 +47,10 @@
     {
       "reports": [
         "mac-20261110-211533",
-        "mac-20261110-215949"
+        "mac-20261111-144053"
       ],
-      "label": "32B, PR #13",
-      "note": "llama.cpp and Ollama from the first --big 32b run; flowllm streaming from the second",
+      "label": "32B, PR #15",
+      "note": "flowllm and llama.cpp (CPU, no repack) in one run, 16 tokens; Ollama from the day before with its defaults, 8 tokens",
       "size": "32b"
     }
   ],

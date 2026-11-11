@@ -337,7 +337,7 @@ _BIG_TITLES = {
     "14b": ("Qwen2.5-14B Q4_K_M (8.99 GB) on Apple M5, 16 GB",
             "One GGUF for all three, greedy. About 9 GB was free, so it still fit: same kernels, same speed."),
     "32b": ("Qwen2.5-32B Q4_K_M (19.85 GB) on Apple M5, 16 GB: larger than RAM",
-            "One GGUF for all three, greedy, 8 tokens. flowllm streams the file ahead of llama.cpp's CPU compute."),
+            "flowllm and llama.cpp in one run, 16 tokens. Ollama: defaults, one run the day before, 8 tokens."),
 }
 
 
@@ -447,7 +447,9 @@ _BIG_TEXT = {
         "Metal kernels at the same speed. This is not the case flowllm is built for.",
     ],
     "32b": [
-        "The 32B file is 19.85 GB, more than the whole 16 GB of RAM. llama.cpp and Ollama fault the file in on",
+        "llama.cpp ran with its fastest setting that finished (CPU from the mapped file, no repack). Its direct-I/O",
+        "mode and its all-GPU default both ran out of memory. Ollama could not be run safely the second day, so its",
+        "number is from the day before. The 32B file is 19.85 GB, more than the whole 16 GB of RAM. They fault the file in on",
         "demand, 16 KB at a time, which measured about 0.8 GB/s on an SSD that reads 7 GB/s sequentially.",
         "flowllm runs the blocks on the CPU from file-backed pages and reads the file ahead of the compute in",
         "32 MB requests. Memory pressure stayed normal for the whole flowllm run. Running all blocks on the GPU",

@@ -68,6 +68,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--auto-predictor", action="store_true")
     parser.add_argument("--budget", type=float, default=0.5)
     parser.add_argument("--attn", default="eager")
+    parser.add_argument("--draft", default="none", help="llamacpp: draft GGUF for speculative decoding, or none")
     parser.add_argument("--out", required=True)
     args = parser.parse_args(argv)
     torch.set_num_threads(os.cpu_count() or 1)
@@ -166,7 +167,7 @@ def run_llamacpp(args) -> dict:
     from .backends.llamacpp import LlamaCppSession
 
     max_ram = int(args.max_ram) if args.max_ram else None
-    session = LlamaCppSession(Path(args.model), n_ctx=2048, max_ram=max_ram)
+    session = LlamaCppSession(Path(args.model), n_ctx=2048, max_ram=max_ram, draft=args.draft)
     try:
         # The first call compiles the Metal pipelines. The timed call is the next one.
         session.generate(args.prompt, max_new_tokens=4, temperature=0.0)
