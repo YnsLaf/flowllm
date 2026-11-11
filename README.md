@@ -27,7 +27,16 @@
 
 ## The result so far
 
-A 32B model is larger than a 16 GB MacBook Air's whole memory. On flowllm's MLX engine it answers at **about one token per second**, fast enough to chat with:
+**New: a 30B mixture-of-experts model at 16 to 26 tok/s.** Qwen3-30B-A3B (17.2 GB, larger than the RAM) runs only 8 of 128 experts per layer for each token. flowllm keeps the rest of the model in memory, caches the experts that get used on the GPU, and reads the missing ones from the SSD:
+
+| Qwen3-30B-A3B, 4-bit, MacBook Air M5 16 GB, same 4 chat prompts | tok/s | first token |
+|---|---:|---:|
+| **flowllm, MLX engine, expert cache** | **16.1 to 25.7** | 1.1 to 2.1 s |
+| llama.cpp, CPU, file mapped (Q4_K_M, 18.56 GB) | 13.1 to 23.2 | 3.7 to 4.6 s (prompt) |
+
+How it works, the memory sweep, and the two projects it was compared with: [`docs/moe-experts.md`](docs/moe-experts.md).
+
+A dense 32B model is larger than a 16 GB MacBook Air's whole memory. On flowllm's MLX engine it answers at **about one token per second**, fast enough to chat with:
 
 | Qwen2.5-32B, 4-bit, MacBook Air M5 16 GB | tok/s | how |
 |---|---:|---|
@@ -89,6 +98,7 @@ flowllm ui
 
 ```bash
 pip install "mlx-lm==0.29.1"                   # for MLX models on Apple Silicon
+flowllm chat mlx:mlx-community/Qwen3-30B-A3B-Instruct-2507-4bit   # 30B MoE, expert cache, 16 to 26 tok/s on 16 GB
 flowllm chat mlx:mlx-community/Qwen2.5-32B-Instruct-4bit   # 32B, streamed, about 1 tok/s on 16 GB
 flowllm chat ollama:qwen2.5:7b                 # a model you already pulled with Ollama, used in place
 flowllm chat ~/models/some-model-Q4_K_M.gguf   # any GGUF file
@@ -150,6 +160,7 @@ To add a run to the progress page: list the report in `docs/progress/runs.json`,
 
 ## Limitations
 
+- **The 30B MoE speed depends on free memory.** Its expert cache gets what is left after a 3 GB reserve. With Chrome and another model open it ran at 6.5 to 8.4 tok/s; with them closed, 16 to 26. Code prompts are the slowest.
 - **32B is usable, not fast.** About one token per second on the MLX engine, more for short ordinary answers, less for unusual text. It depends on free memory at load time.
 - **The draft model depends on heat.** It roughly doubles 32B speed on a cool Mac and was slower than no draft after several minutes of full load.
 - **Narrow measurements.** One MacBook Air M5 with 16 GB, one model family (Qwen2.5), short answers (8 to 16 tokens). The 32B Ollama row is one run from the day before; Ollama could not be run safely on the CPU. No CUDA machine has been measured.
