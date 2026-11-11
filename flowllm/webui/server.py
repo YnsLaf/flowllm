@@ -10,7 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from . import library
+from . import hub, library
 from .chat import ChatSession
 from .jobs import Busy, JobRunner
 from .settings import CACHE, SETTINGS_PATH, Settings
@@ -127,6 +127,20 @@ class App:
         self.chat.unload()
         return self.jobs.start(kind, title, args, env).to_json()
 
+    def start_pull(self, repo: str, filename: str | None) -> dict:
+        args = hub.pull_args(repo.strip(), filename or None)
+        return self._start("download", f"download {repo.strip()}" + (f" ({filename})" if filename else ""), args)
+
+    def delete_model(self, path: str) -> dict:
+        if self.jobs.busy():
+            raise Busy("a job is running; delete when it finishes")
+        prepared = [entry.path for entry in library.scan_prepared(self.settings.model_dirs)]
+        root = hub.removable_root(path, prepared)
+        loaded = self.chat.model_path
+        if loaded and Path(loaded).resolve().is_relative_to(root):
+            self.chat.unload()
+        return {"deleted": str(root), "freed_bytes": hub.remove(root)}
+
     def load_chat(self, path: str) -> dict:
         if self.jobs.busy():
             raise Busy("a job is running; chat is available when it finishes")
@@ -157,6 +171,8 @@ class Handler(BaseHTTPRequestHandler):
             "/api/reports": lambda: library.list_reports(self.app.settings.results_dir),
             "/api/report": lambda: library.read_report(self.app.settings.results_dir, _one(query, "id")),
             "/api/job": lambda: self._job(_one(query, "id")),
+            "/api/search": lambda: {"results": hub.search(_one(query, "q"), _one(query, "kind") or "mlx")},
+            "/api/repo": lambda: hub.repo_details(_one(query, "id")),
         }
         if url.path in ("/", "/index.html"):
             return self._file(STATIC / "index.html", "text/html; charset=utf-8")
@@ -179,6 +195,9 @@ class Handler(BaseHTTPRequestHandler):
             "/api/job/stop": lambda: {"stopped": app.jobs.stop()},
             "/api/chat/load": lambda: app.load_chat(str(body.get("path") or "")),
             "/api/chat/unload": lambda: (app.chat.unload(), app.chat.status())[1],
+            "/api/chat/stop": lambda: {"stopped": app.chat.stop()},
+            "/api/pull": lambda: app.start_pull(str(body.get("repo") or ""), body.get("file")),
+            "/api/models/delete": lambda: app.delete_model(str(body.get("path") or "")),
         }
         if path == "/api/chat/send":
             return self._chat(body)
@@ -260,6 +279,9 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json({"error": str(exc)}, HTTPStatus.CONFLICT)
         except (ValueError, FileNotFoundError, RuntimeError) as exc:
             self._send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
+        except OSError as exc:
+            # Search and repo details need the network; say so plainly.
+            self._send_json({"error": f"could not reach Hugging Face ({exc})"}, HTTPStatus.BAD_GATEWAY)
 
     def _send_json(self, payload, status: HTTPStatus = HTTPStatus.OK) -> None:
         data = json.dumps(payload).encode("utf-8")
@@ -275,6 +297,9 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(HTTPStatus.OK)
         self.send_header("Content-Type", kind)
         self.send_header("Content-Length", str(len(data)))
+        # The page changes with the installed version; a cached copy would
+        # talk to a newer server with old code.
+        self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(data)
 

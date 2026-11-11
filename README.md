@@ -85,7 +85,7 @@ CMAKE_ARGS="-DGGML_METAL=on" pip install llama-cpp-python   # for GGUF files and
 flowllm ui
 ```
 
-`flowllm ui` opens a local page with chat, your models, downloads, benchmarks, and settings. From the terminal:
+`flowllm ui` opens a local chat app: conversations in a sidebar, a model picker, a library that searches Hugging Face for MLX and GGUF models and downloads them, benchmarks, and settings. A strip above the chat shows how many of the model's layers are in memory and how many are read from the SSD. From the terminal:
 
 ```bash
 pip install "mlx-lm==0.29.1"                   # for MLX models on Apple Silicon
