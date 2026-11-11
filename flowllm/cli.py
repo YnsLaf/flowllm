@@ -163,8 +163,9 @@ def build_parser() -> _Parser:
         nargs="?",
         const="14b",
         default=None,
-        choices=("14b", "32b"),
-        help="only the larger-than-RAM rows on one Q4_K_M GGUF: 14b (8.99 GB, the default) or 32b (19.85 GB)",
+        choices=("14b", "32b", "moe"),
+        help="only the larger-than-RAM rows: 14b (8.99 GB GGUF, the default), 32b (19.85 GB), "
+        "or moe (Qwen3-30B-A3B: MLX 17.2 GB against an 18.56 GB GGUF)",
     )
     selftest.add_argument("--airllm", action="store_true", help="also time AirLLM when it imports")
     selftest.add_argument("--compare", action="store_true", help="time Ollama and llama.cpp even if you want to force it")
