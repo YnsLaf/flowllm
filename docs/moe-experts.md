@@ -192,6 +192,58 @@ times the file. Every compare row now runs under a memory watch that stops
 llama.cpp, and asks Ollama to unload, when swap grows by 1.5 GB or pressure
 turns critical.
 
+## Three checks before calling it a result
+
+Asked for after the self-test, all on the same Mac on 2026-11-11, under the
+memory guard. The raw numbers are in `docs/progress/moe_checks.json`.
+
+**1. llama.cpp with layers on the GPU.** The self-test runs llama.cpp on the
+CPU. With part of the model on the GPU (`-ngl`, Q4_K_M, same prompt, warm-up
+plus the faster of two):
+
+| `-ngl` | tok/s | memory |
+|---:|---:|---|
+| 0 (CPU only) | 14.41 | normal |
+| 8 | 2.78 | normal |
+| 16 | stopped | critical pressure |
+
+The file is larger than Metal's working-set limit (12.7 GB), so all layers on
+the GPU is not possible here. With 8 layers on the GPU llama.cpp was five
+times slower, and 16 reached critical memory pressure. On this Mac the CPU
+setting the self-test uses is llama.cpp's fastest.
+
+**2. Same file size.** The MLX folder is 4-bit with groups of 64 (17.18 GB);
+Q4_K_M mixes 4 and 6 bits (18.56 GB), so llama.cpp read about 8 % more per
+token. Q4_0 (17.38 GB) is nearly the same size. Back to back:
+
+| | tok/s | first token |
+|---|---:|---:|
+| **flowllm, MLX 4-bit, 66 experts per layer, 10.75 GB free** | **25.68** | 0.62 s |
+| llama.cpp, CPU, Q4_0 | 16.58 | 3.94 s |
+
+**3. Five minutes without a break.** One long essay each, greedy, the end
+token ignored, words per 30-second window counted the same way from both
+streams; flowllm first, then 180 s idle, then llama.cpp with Q4_0 on the CPU.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="../assets/progress/sustained_moe_dark.png">
+    <img src="../assets/progress/sustained_moe_light.png" alt="Words per second over five minutes: flowllm from 19.4 to about 12, llama.cpp from 14.9 to about 5" width="920">
+  </picture>
+</p>
+
+flowllm went from 26.4 tok/s in the first half minute to 19 to 20 from the
+third minute on, 21.2 on average (6361 tokens in 300 s), with 65 experts per
+layer, a hit rate of 0.96, normal memory pressure and no swap. llama.cpp went
+from 14.9 to 4.3 to 5.6 words per second. Both slow down; the fanless Mac
+warms up and the text grows, so every new token attends to more of it. Which
+of the two costs more was not measured. llama.cpp lost about 70 % from the
+first window to the last, flowllm 35 % in words (28 % in tokens). From the
+third minute on flowllm wrote 2.0 to 3.0 times as many words per second.
+
+What this does not cover: one Mac, one prompt per check, and temperature 0.
+The two texts differ, so words per token differ a little between them.
+
 ## Other projects
 
 Two projects were named as comparisons:

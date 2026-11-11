@@ -20,6 +20,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 RUNS = ROOT / "docs" / "progress" / "runs.json"
 MEASURED = ROOT / "docs" / "progress" / "measurements.json"
+MOE_CHECKS = ROOT / "docs" / "progress" / "moe_checks.json"
 CPU_BENCH = ROOT / "assets" / "benchmark_qwen25_0.5b.json"
 OUT = ROOT / "assets" / "progress"
 PAGE = ROOT / "docs" / "progress.md"
@@ -121,6 +122,8 @@ def draw() -> None:
         _versus_cpu(cpu, theme, OUT / f"versus_cpu_{mode}.png")
         if data.get("milestones"):
             _hero(data["milestones"], theme, mode, OUT / f"hero_{mode}.png")
+        if MOE_CHECKS.exists():
+            _sustained_moe(json.loads(MOE_CHECKS.read_text(encoding="utf-8")), theme, OUT / f"sustained_moe_{mode}.png")
         for comparison in data.get("comparisons") or []:
             draw_one = _versus_moe if comparison["size"] == "moe" else _versus_big
             draw_one(comparison, theme, OUT / f"versus_{comparison['size']}_{mode}.png")
@@ -415,6 +418,39 @@ def _versus_big(run, theme, path: Path) -> None:
     _title(ax, theme, title, subtitle)
     fig.tight_layout()
     fig.savefig(path, facecolor=theme["surface"])
+
+
+def _sustained_moe(checks, theme, path: Path) -> None:
+    """Words per second over five minutes of non-stop generation, both engines."""
+    import matplotlib.pyplot as plt
+
+    run = checks["sustained"]
+    window = run["window_seconds"]
+    series = (
+        ("flowllm", run["flowllm"]["words_per_second"], theme["series"][0]),
+        ("llama.cpp (CPU, Q4_0)", run["llama_cpp_q4_0"]["words_per_second"], theme["other"]),
+    )
+    fig, ax = _figure(theme, height=3.6)
+    top = 0.0
+    for label, values, color in series:
+        minutes = [(index + 0.5) * window / 60 for index in range(len(values))]
+        ax.plot(minutes, values, color=color, linewidth=2, marker="o", markersize=4, zorder=3, label=label)
+        ax.text(minutes[-1] + 0.08, values[-1], f"{label}  {values[-1]:.1f}", va="center", fontsize=9, color=theme["text"])
+        top = max(top, max(values))
+    span = len(run["flowllm"]["words_per_second"]) * window / 60
+    ax.set_xlim(0, span + 1.6)
+    ax.set_xticks(range(0, int(span) + 1))
+    ax.set_ylim(0, top * 1.15)
+    ax.set_xlabel("minutes of non-stop generation", color=theme["muted"], fontsize=9)
+    ax.set_ylabel("words per second", color=theme["muted"], fontsize=9)
+    legend = ax.legend(loc="upper right", frameon=False, fontsize=8.5)
+    for text in legend.get_texts():
+        text.set_color(theme["text"])
+    _title(ax, theme, "Qwen3-30B-A3B for five minutes on a 16 GB MacBook Air M5",
+           "One long essay each, greedy, end token ignored, words per 30 s. 180 s idle between the two runs.")
+    fig.tight_layout()
+    fig.savefig(path, facecolor=theme["surface"])
+    plt.close(fig)
 
 
 def _plain(run, step) -> float | None:
