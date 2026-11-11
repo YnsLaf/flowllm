@@ -128,6 +128,42 @@ llama.cpp was really at 16.95 and 15.61 tok/s. Later self-tests: flowllm
 28.21 tok/s (first token 0.54 s) against llama.cpp 15.19 (3.98 s), and,
 with a German locale, 24.96 against 12.59 (4.46 s).
 
+### When the Mac has less free memory, llama.cpp can win
+
+Seven self-tests in a row on the same M5, from Younes' terminal, with the
+Mac's free memory going down between them (other apps, compressed memory):
+
+| run | flowllm tok/s | experts per layer | llama.cpp tok/s |
+|---:|---:|---:|---:|
+| 1 | 26.8 | 66 | (misread, see above) |
+| 2 | 23.1 | 58 | 16.95 (from the kept lines) |
+| 3 | 25.4 | 63 | 16.6 |
+| 4 | 23.1 | 58 | 17.4 |
+| 5 | 20.4 | 53 | 17.1 |
+| 6 | 13.1 | 33 | 15.0 |
+| 7 | 13.5 | 34 | 17.8 |
+
+llama.cpp stayed between 15 and 18. flowllm's speed follows its expert
+cache, which is sized from the memory free when the model loads; below
+about 45 experts per layer llama.cpp was faster. llama.cpp's cache is the
+page cache, which macOS grows and shrinks with free memory, and in these
+runs it kept up to 8 GB of the GGUF from the runs before.
+
+Two ideas for the small-cache case did not help (same free memory for both
+sides, order A, B, B, A):
+
+- **The page cache behind the expert cache** (reads without `F_NOCACHE`, so
+  an evicted expert might come back from RAM): 13.94 and 14.24 tok/s against
+  13.11 and 15.24 without, 38 experts per layer. No gain.
+- **Least frequently used instead of least recently used** eviction, the way
+  TinyGiant pins its hot experts: 18.17 and 17.57 against 19.12 and 18.91,
+  hit rate 0.850 against 0.855, 53 experts per layer. Slower.
+
+At 38 experts per layer, a quarter of the chosen experts miss, about 240 MB
+read per token, and each layer waits for its reads. Reading the next
+layer's likely experts while the current one computes is the next thing
+to try.
+
 At the end of the run, the self-test prints flowllm, llama.cpp and Ollama
 one under the other, with tokens per second, words per second (the words
 of each answer at its token rate) and the time to the first token.
