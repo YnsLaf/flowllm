@@ -184,8 +184,11 @@ def build_parser() -> _Parser:
     pull.add_argument("--file", default=None, help="one file of the repo, for a GGUF repo with several quantizations")
     pull.set_defaults(func=cmd_pull)
 
-    tune = sub.add_parser("tune", parents=[common], help="try a few switches and keep the fast accurate one")
-    tune.add_argument("model", help="prepared model directory")
+    tune = sub.add_parser(
+        "tune", parents=[common], help="measure the fastest safe settings for a model on this machine and keep them"
+    )
+    tune.add_argument("model", help="an MLX model (folder or mlx:owner/name), or a prepared model directory")
+    tune.add_argument("--min-reserve", type=float, default=None, help="MLX: never leave macOS less than this many GB")
     tune.add_argument("--prompt", default="Explain what a transformer layer does in two short sentences.")
     tune.add_argument("--tokens", type=int, default=8)
     tune.add_argument("--min-agreement", type=float, default=0.9)
@@ -567,6 +570,10 @@ def cmd_ui(args) -> int:
 
 
 def cmd_tune(args) -> int:
+    mlx_path = _resolve_mlx(args.model)
+    if mlx_path is not None:
+        return _tune_mlx(args, mlx_path, console())
+
     from .tune import tune
 
     out = console()
@@ -585,6 +592,26 @@ def cmd_tune(args) -> int:
         out.print("[red]no config stayed within the agreement floor[/red]")
         return 1
     out.print(f"[{ACCENT}]fastest kept[/]  {best.name}  {best.tokens_per_second:.2f} tok/s")
+    return 0
+
+
+def _tune_mlx(args, path: Path, out) -> int:
+    from .backends.mlx_stream import repo_name
+    from .backends.mlx_tune import STORE_PATH, entry_for, save_tuned, tune
+
+    out.print(f"[{ACCENT}]tune[/]  {repo_name(path)}")
+    out.print("[dim]Each setting runs in its own process, greedy, 3 prompts. Close large apps first.[/dim]\n")
+    best, defaults, trials = tune(path, report=out.print, min_reserve_gb=args.min_reserve)
+    if best is None:
+        out.print("[red]The defaults themselves were not safe here. Close other apps and run tune again.[/red]")
+        return 1
+    save_tuned(path, entry_for(best, defaults, trials))
+    gain = best.tokens_per_second / defaults.tokens_per_second - 1 if defaults.tokens_per_second else 0
+    out.print(
+        f"\n[{ACCENT}]kept[/]  {best.knobs.label()}  {best.tokens_per_second:.2f} tok/s"
+        f"  (defaults {defaults.tokens_per_second:.2f}, {gain:+.0%})"
+    )
+    out.print(f"[dim]saved to {STORE_PATH}; chat and the web page use it from now on[/dim]")
     return 0
 
 

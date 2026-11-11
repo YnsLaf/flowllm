@@ -36,6 +36,8 @@
 
 How it works, the memory sweep, and the two projects it was compared with: [`docs/moe-experts.md`](docs/moe-experts.md).
 
+`flowllm tune` then measures the engine's switches on your Mac and keeps the fastest safe set. On the M5 it gave this model 1 GB more for its experts: **+12 %**, 22.19 to 24.87 tok/s, greedy, in a final check that cancels the Mac warming up. It also tried two small draft models: both made this model slower (k = 2: 23.6 and 21.9 against 27.2 tok/s). How the search stays safe and correct: [`docs/tune.md`](docs/tune.md).
+
 A dense 32B model is larger than a 16 GB MacBook Air's whole memory. On flowllm's MLX engine it answers at **about one token per second**, fast enough to chat with:
 
 | Qwen2.5-32B, 4-bit, MacBook Air M5 16 GB | tok/s | how |
@@ -98,6 +100,7 @@ flowllm ui
 
 ```bash
 pip install "mlx-lm==0.29.1"                   # for MLX models on Apple Silicon
+flowllm tune mlx:mlx-community/Qwen3-30B-A3B-Instruct-2507-4bit   # a few minutes, once: finds and keeps the fastest safe settings
 flowllm chat mlx:mlx-community/Qwen3-30B-A3B-Instruct-2507-4bit   # 30B MoE, expert cache, 16 to 26 tok/s on 16 GB
 flowllm chat mlx:mlx-community/Qwen2.5-32B-Instruct-4bit   # 32B, streamed, about 1 tok/s on 16 GB
 flowllm chat ollama:qwen2.5:7b                 # a model you already pulled with Ollama, used in place
@@ -126,6 +129,7 @@ A GGUF goes to llama.cpp automatically. Everything else goes to the flowllm engi
 |---|---|
 | `ui` | Local web page: chat, models, downloads, benchmarks, settings. |
 | `chat` | Talk to a prepared model, a GGUF, or `ollama:NAME:TAG`. |
+| `tune` | Measure the fastest safe settings for an MLX model on this Mac and keep them for `chat` and `ui`. |
 | `selftest` | Prepare, benchmark, and zip a report. `--quick` (0.5B), `--big` (14B), `--big 32b`. |
 | `prepare` | Split a Hugging Face checkpoint into layer shards, optionally `--quant int8` or `int4`. |
 | `plan` | Show which layers will be pinned and which streamed. |

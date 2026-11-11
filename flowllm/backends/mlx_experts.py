@@ -33,6 +33,9 @@ from pathlib import Path
 from .mlx_stream import _DTYPES, F_NOCACHE, TensorSpan, read_index
 
 SWITCH = ".switch_mlp."
+# Parallel SSD reads for missing experts. One expert is nine slices of up to
+# 0.8 MB; one read at a time leaves the SSD mostly idle.
+READ_WORKERS = 8
 
 
 @dataclass(frozen=True)
@@ -92,7 +95,7 @@ class ExpertReader:
     leaves most of the SSD idle, so the reads go out in parallel.
     """
 
-    def __init__(self, workers: int = 8):
+    def __init__(self, workers: int = READ_WORKERS):
         self._pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="flowllm-expert-read")
         self._fds: dict[str, int] = {}
 
@@ -259,7 +262,7 @@ def _module_at(model, dotted: str):
     return node
 
 
-def stream_experts(model, index: dict[str, TensorSpan], budget_bytes: int, *, min_slots: int | None = None, workers: int = 8):
+def stream_experts(model, index: dict[str, TensorSpan], budget_bytes: int, *, min_slots: int | None = None, workers: int = READ_WORKERS):
     """Swap every SwitchGLU in a lazily loaded mlx-lm ``model`` for a cached one.
 
     Call before the model's parameters are evaluated, so the experts are
@@ -308,7 +311,7 @@ def is_moe(model_dir: str | Path) -> bool:
     return bool(expert_groups(read_index(model_dir)))
 
 
-def load_expert_streamed(model_dir: str | Path, budget_bytes: int, *, min_slots: int | None = None, workers: int = 8):
+def load_expert_streamed(model_dir: str | Path, budget_bytes: int, *, min_slots: int | None = None, workers: int = READ_WORKERS):
     """An mlx-lm MoE model whose experts are cached and read on demand.
 
     ``budget_bytes`` covers the resident weights and the expert caches.

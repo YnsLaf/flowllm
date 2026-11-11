@@ -391,11 +391,11 @@ def scan_mlx(directories: list[str] | None = None, hub: Path | None = None) -> l
     return sorted(found.values(), key=lambda path: str(path))
 
 
-def pick_draft(model_dir: str | Path, candidates: list[Path]) -> Path | None:
-    """The largest candidate with the same tokenizer that is at most 1/16 the size."""
+def draft_candidates(model_dir: str | Path, candidates: list[Path]) -> list[Path]:
+    """Candidates with the same tokenizer and at most 1/16 the size, smallest first."""
     fingerprint = tokenizer_fingerprint(model_dir)
     if fingerprint is None:
-        return None
+        return []
     limit = model_bytes(model_dir) * MAX_DRAFT_SHARE
     usable = []
     for candidate in candidates:
@@ -403,8 +403,14 @@ def pick_draft(model_dir: str | Path, candidates: list[Path]) -> Path | None:
             continue
         size = model_bytes(candidate)
         if 0 < size <= limit and tokenizer_fingerprint(candidate) == fingerprint:
-            usable.append((size, Path(candidate)))
-    return max(usable)[1] if usable else None
+            usable.append((size, str(candidate), Path(candidate)))
+    return [path for _size, _name, path in sorted(usable)]
+
+
+def pick_draft(model_dir: str | Path, candidates: list[Path]) -> Path | None:
+    """The largest candidate with the same tokenizer that is at most 1/16 the size."""
+    usable = draft_candidates(model_dir, candidates)
+    return usable[-1] if usable else None
 
 
 def repo_name(directory: str | Path) -> str:
@@ -415,6 +421,20 @@ def repo_name(directory: str | Path) -> str:
     return directory.name
 
 
+def available_memory(moe: bool) -> int:
+    """Bytes a model may plan with before the reserve is taken off."""
+    import psutil
+
+    available = psutil.virtual_memory().available
+    if moe:
+        from ..planner import free_or_file_cache_bytes
+
+        # The expert cache takes all that is left, so count the file cache
+        # macOS gives back, or one earlier model run halves it.
+        available = max(available, free_or_file_cache_bytes())
+    return int(available)
+
+
 class MlxSession:
     """One MLX model for chat. Streams it when it does not fit in memory."""
 
@@ -423,12 +443,13 @@ class MlxSession:
         model_dir: str | Path,
         *,
         draft: str | Path | None = "auto",
-        draft_k: int = DRAFT_K,
+        draft_k: int | None = None,
         reserve_bytes: int | None = None,
         available_bytes: int | None = None,
+        workers: int | None = None,
+        use_tuned: bool = True,
     ):
         import mlx.core as mx
-        import psutil
         from mlx_lm import load
 
         from . import mlx_experts
@@ -438,29 +459,54 @@ class MlxSession:
             raise FileNotFoundError(f"{self.path} is not an MLX model folder.")
         mx.set_cache_limit(512 * 1024**2)
         moe = mlx_experts.is_moe(self.path)
+        # Settings `flowllm tune` measured on this machine fill in whatever
+        # the caller left open.
+        self.tuned = None
+        if use_tuned:
+            from .mlx_tune import load_tuned
+
+            self.tuned = load_tuned(self.path)
+        if self.tuned:
+            knobs = self.tuned["knobs"]
+            if reserve_bytes is None:
+                reserve_bytes = int(float(knobs["reserve_gb"]) * 1024**3)
+            if workers is None:
+                workers = int(knobs["workers"])
+            if str(draft).lower() == "auto":
+                tuned_draft = knobs.get("draft")
+                draft = tuned_draft if tuned_draft and knobs.get("draft_k") and Path(tuned_draft).is_dir() else "none"
+                if draft_k is None and knobs.get("draft_k"):
+                    draft_k = int(knobs["draft_k"])
+        if draft_k is None:
+            draft_k = DRAFT_K
         if reserve_bytes is None:
             reserve_bytes = EXPERT_RESERVE_BYTES if moe else RESERVE_BYTES
-        if available_bytes is None:
-            from ..planner import free_or_file_cache_bytes
-
-            available = psutil.virtual_memory().available
-            if moe:
-                # The expert cache takes all that is left, so count the file
-                # cache macOS gives back, or one earlier model run halves it.
-                available = max(available, free_or_file_cache_bytes())
-        else:
-            available = available_bytes
+        available = available_memory(moe) if available_bytes is None else available_bytes
         budget = max(0, int(available) - int(reserve_bytes))
+        # A mixture-of-experts model gets no automatic draft: checking several
+        # guesses at once touches more experts, and only `flowllm tune`
+        # measures whether that pays on a given machine.
+        auto = str(draft).lower() == "auto"
+        chosen = None
+        if draft is not None and str(draft).lower() != "none" and not (auto and moe):
+            chosen = pick_draft(self.path, scan_mlx()) if auto else Path(draft)
+        if moe and chosen is not None:
+            # The expert cache takes everything up to the reserve, so the
+            # draft's memory has to come out of the cache, not the reserve.
+            # (The dense reserve already leaves room for a draft.)
+            budget = max(0, budget - model_bytes(chosen))
         size = model_bytes(self.path)
         self.streamed = size > budget
         self.prefetcher = None
         self.experts = None
         if self.streamed and moe:
-            self.model, self.tokenizer, self.experts = mlx_experts.load_expert_streamed(self.path, budget)
+            self.model, self.tokenizer, self.experts = mlx_experts.load_expert_streamed(
+                self.path, budget, workers=workers or mlx_experts.READ_WORKERS
+            )
             self.layers = len(self.model.model.layers)
             self.resident = self.layers
         elif self.streamed:
-            self.model, self.tokenizer, info = load_streamed(self.path, budget)
+            self.model, self.tokenizer, info = load_streamed(self.path, budget, workers=workers or 2)
             self.prefetcher = info["prefetcher"]
             self.layers = info["layers"]
             self.resident = info["resident"]
@@ -473,14 +519,9 @@ class MlxSession:
         self.draft_path = None
         self.draft_model = None
         self.draft_k = int(draft_k)
-        # A mixture-of-experts model gets no automatic draft: checking several
-        # guesses at once touches more experts, and that trade is not measured.
-        auto = str(draft).lower() == "auto"
-        if self.streamed and draft is not None and str(draft).lower() != "none" and not (auto and self.experts):
-            chosen = pick_draft(self.path, scan_mlx()) if auto else Path(draft)
-            if chosen is not None:
-                self.draft_model = load(str(chosen))[0]
-                self.draft_path = chosen
+        if self.streamed and chosen is not None:
+            self.draft_model = load(str(chosen))[0]
+            self.draft_path = chosen
         self.last: dict = {}
 
     def chat(self, messages: list[dict], max_new_tokens: int, temperature: float = 0.7, top_p: float = 0.9):
@@ -524,6 +565,7 @@ class MlxSession:
             "plan": "stream" if self.streamed else "resident",
             "draft": repo_name(self.draft_path) if self.draft_path else None,
             "engine_tokens_per_second": self.last.get("tokens_per_second"),
+            "tuned": bool(self.tuned),
         }
         if self.experts:
             from .mlx_experts import cache_stats

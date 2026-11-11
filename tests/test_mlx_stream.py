@@ -69,6 +69,7 @@ def test_the_draft_is_the_largest_small_model_with_the_same_tokenizer(tmp_path):
     other = _model(tmp_path / "other", layers=1, width=4, tokenizer="different")
     assert mlx_stream.pick_draft(big, [big, small, medium, too_big, other]) == medium
     assert mlx_stream.pick_draft(big, [too_big, other]) is None
+    assert mlx_stream.draft_candidates(big, [medium, too_big, other, small, big]) == [small, medium]
 
 
 def test_repo_names_come_from_the_hub_layout(tmp_path):
