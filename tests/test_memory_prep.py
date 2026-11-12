@@ -46,10 +46,10 @@ def test_without_a_keyboard_it_lists_the_big_apps_and_does_not_wait(monkeypatch)
     assert "Google Chrome" in text and "not waiting" in text
 
 
-def test_the_title_shows_cpu_memory_swap_and_pressure():
-    line = title.status_title(42.4, int(9.1 * 2**30), 16 * 2**30, int(0.3 * 2**30), 1)
-    assert line == "flowllm · CPU 42% · RAM 9.1/16 GB · swap 0.3 GB · pressure normal"
-    assert "pressure" not in title.status_title(5, 2**30, 16 * 2**30, 0, None)
+def test_the_title_shows_name_version_cpu_and_memory():
+    line = title.status_title(17.4, int(12.4 * 2**30), 16 * 2**30, version="0.2.0")
+    assert line == "FlowLLM v0.2.0 · CPU 17% · RAM 12.4/16 GB"
+    assert title.status_title(5, 2**30, 16 * 2**30).startswith("FlowLLM v")
 
 
 class _Terminal(io.StringIO):

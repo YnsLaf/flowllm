@@ -33,6 +33,10 @@ def test_the_profile_is_frosted_and_leaves_font_and_size_alone():
     assert background.rstrip(b"\x00").split()[-1] == b"0.78"
     for key in ("Font", "columnCount", "rowCount"):
         assert key not in profile
+    # Only flowllm's own title: no folder, process or window size from Terminal.
+    assert profile["ShowDimensionsInTitle"] is False
+    assert profile["ShowActiveProcessInTitle"] is False
+    assert profile["ShowComponentsWhenTabHasCustomTitle"] is False
 
 
 def test_nothing_happens_where_it_does_not_apply(monkeypatch):
