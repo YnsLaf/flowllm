@@ -232,7 +232,7 @@ def clear_terminal(out: Console) -> None:
 def show_banner(out: Console, animate: bool | None = None, *, clear: bool = True, stream: bool = True) -> None:
     """The intro and a short stream, ending still, for commands that print after it.
 
-    ``stream=False`` plays the intro only; ``PinnedBanner`` streams after it.
+    ``stream=False`` plays the intro only.
     """
     if clear:
         clear_terminal(out)
@@ -252,85 +252,6 @@ def show_banner(out: Console, animate: bool | None = None, *, clear: bool = True
             time.sleep(1 / 30)
         live.update(banner())
     out.print()
-
-
-class PinnedBanner:
-    """The banner fixed at the top of the terminal, its lines streaming, while the rest scrolls below.
-
-    ``with PinnedBanner(out): ...`` plays the intro, then confines scrolling
-    to the rows under the banner (a DEC scroll region) and redraws only the
-    line cells from a background thread, each frame as one write that saves
-    and restores the cursor, so typing and printing below are not disturbed.
-    Leaving the block gives the whole screen back and leaves the banner still.
-    """
-
-    HEIGHT = 9  # five logo rows, a blank, the tagline, the name, a blank
-    MIN_COLUMNS = 66
-    MIN_ROWS = 20
-
-    def __init__(self, out: Console, fps: float = 12.0):
-        self.out = out
-        self.fps = fps
-        self._stop = None
-        self._thread = None
-
-    @classmethod
-    def fits(cls, out: Console) -> bool:
-        if not out.is_terminal:
-            return False
-        size = shutil.get_terminal_size((0, 0))
-        return size.columns >= cls.MIN_COLUMNS and size.lines >= cls.MIN_ROWS
-
-    def __enter__(self):
-        import threading
-
-        show_banner(self.out, animate=True, stream=False)
-        rows = shutil.get_terminal_size((80, 24)).lines
-        self._write(f"\0337\033[{self.HEIGHT + 1};{rows}r\0338\033[{self.HEIGHT + 1};1H")
-        self._cells = [
-            (y, x) for y, row in enumerate(logo_cells()) for x, (_char, kind, _position) in enumerate(row) if kind == "line"
-        ]
-        self._stop = threading.Event()
-        self._thread = threading.Thread(target=self._loop, name="flowllm-banner", daemon=True)
-        self._thread.start()
-        return self
-
-    def __exit__(self, *exc):
-        if self._stop is not None:
-            self._stop.set()
-            self._thread.join(timeout=2)
-            self._write(self._frame(None) + "\0337\033[r\0338")
-        return False
-
-    def _loop(self) -> None:
-        started = time.monotonic()
-        while not self._stop.wait(1 / self.fps):
-            self._write(self._frame(time.monotonic() - started))
-
-    def _frame(self, t: float | None) -> str:
-        """The line cells of one frame, positioned absolutely, inside a cursor save and restore."""
-        from io import StringIO
-
-        rendered = banner() if t is None else banner_stream(t)
-        rows = rendered.renderables[:5]
-        buffer = StringIO()
-        painter = Console(file=buffer, force_terminal=True, color_system=self.out.color_system, width=200)
-        parts = ["\0337"]
-        for y, x in self._cells:
-            buffer.seek(0)
-            buffer.truncate()
-            painter.print(rows[y][x : x + 1], end="")
-            parts.append(f"\033[{y + 1};{x + 1}H{buffer.getvalue()}")
-        parts.append("\0338")
-        return "".join(parts)
-
-    def _write(self, text: str) -> None:
-        stream = self.out.file
-        try:
-            stream.write(text)
-            stream.flush()
-        except (OSError, ValueError):
-            pass
 
 
 def command_table() -> Table:
