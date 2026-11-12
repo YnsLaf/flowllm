@@ -15,10 +15,11 @@ from .ui import ACCENT, ACCENT_DIM, INK, MUTED, WARN, format_bytes
 
 LEAVE = {"exit", "quit", "q"}
 # Commands whose first argument is a model, so a number from the list works.
-TAKES_MODEL = {"chat", "tune", "plan"}
+TAKES_MODEL = {"chat", "tune", "plan", "image"}
 
 GROUPS = (
     ("talk", (("chat <n>", "chat with model n; /bye back here, /exit leaves"),)),
+    ("draw", (("image <n> <words>", "a picture from image model n, saved and opened"),)),
     ("models", (("models", "list the models again"), ("pull <repo>", "download a model from Hugging Face"))),
     ("speed", (
         ("tune <n>", "find the fastest safe settings for model n"),
@@ -29,7 +30,7 @@ GROUPS = (
     ("here", (("help", "this menu"), ("exit", "leave flowllm"))),
 )
 # What the input line suggests as you type.
-GROUP_COMMANDS = ["chat ", "models", "pull ", "tune ", "selftest --big moe", "info", "prepare ", "plan ", "bench ", "help"]
+GROUP_COMMANDS = ["chat ", "image ", "models", "pull ", "tune ", "selftest --big moe", "info", "prepare ", "plan ", "bench ", "help"]
 
 
 @dataclass(frozen=True)
@@ -41,7 +42,7 @@ class Model:
 
 
 def find_models() -> list[Model]:
-    """MLX folders, GGUF files (Ollama's included) and prepared flowllm models."""
+    """MLX folders, GGUF files (Ollama's included), prepared flowllm models and image models."""
     from .backends.gguf_files import scan
     from .models import MODEL_DIRS, scan_prepared
 
@@ -60,6 +61,10 @@ def find_models() -> list[Model]:
         found.append(Model(entry.name, "Ollama" if entry.origin == "ollama" else "GGUF", ref, entry.size_bytes))
     for entry in scan_prepared(directories):
         found.append(Model(entry.name, "flowllm", entry.path, entry.size_bytes))
+    from .images import PREFIX, display_name, image_bytes, scan_images
+
+    for path in scan_images(directories):
+        found.append(Model(display_name(path), "image", f"{PREFIX}{path}", image_bytes(path)))
     return found
 
 

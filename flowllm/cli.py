@@ -67,7 +67,7 @@ def run_command(argv: list[str]) -> int:
         return 1
 
 
-COMMANDS = ("info", "prepare", "plan", "chat", "predictor", "bench", "mps-check", "selftest", "pull", "tune")
+COMMANDS = ("info", "prepare", "plan", "chat", "image", "predictor", "bench", "mps-check", "selftest", "pull", "tune")
 
 
 class _Parser(argparse.ArgumentParser):
@@ -157,6 +157,18 @@ def build_parser() -> _Parser:
     )
     chat.add_argument("--draft-k", type=int, default=None, help="tokens the draft guesses per pass (default 8)")
     chat.set_defaults(func=cmd_chat)
+
+    image = sub.add_parser("image", parents=[common], help="draw a picture with an image model (Qwen-Image, through mflux)")
+    image.add_argument("model", help="image:<folder>, an mflux Qwen-Image folder, or its repo id")
+    image.add_argument("prompt", nargs="+", help="what to draw; quotes are optional")
+    image.add_argument("--out", default=None, help="png to write (default: ~/flowllm-results/images/)")
+    image.add_argument("--width", type=int, default=1024)
+    image.add_argument("--height", type=int, default=1024)
+    image.add_argument("--steps", type=int, default=20)
+    image.add_argument("--seed", type=int, default=42)
+    image.add_argument("--reserve-gb", type=float, default=6.0, help="memory left to macOS and the activations")
+    image.add_argument("--no-open", action="store_true", help="do not open the picture when it is done")
+    image.set_defaults(func=cmd_image)
 
     predict = sub.add_parser("predictor", parents=[common], help="fit the optional activation predictor")
     predict.add_argument("model", help="prepared model directory")
@@ -592,6 +604,77 @@ def cmd_selftest(args) -> int:
         wait_for_memory=not args.no_wait,
     )
     return 0 if report.get("zip") else 1
+
+
+# The run is stopped past this much new swap or at critical pressure.
+# Plain mflux reached critical pressure within 8 s on this Mac
+# (docs/image-streaming.md); streamed, the 1024 x 1024 run grew swap by 0.34 GB.
+IMAGE_SWAP_LIMIT = 3 * 1024**3
+
+
+def cmd_image(args) -> int:
+    import json
+    import os
+    import subprocess
+
+    from . import images
+    from .models import MODEL_DIRS
+    from .selftest import MemoryWatch
+
+    out = console()
+    model = images.resolve(args.model, MODEL_DIRS)
+    python = images.mflux_python()
+    if python is None:
+        raise FileNotFoundError("mflux is not installed; install it with: uv tool install mflux")
+    prompt = " ".join(args.prompt)
+    target = Path(args.out).expanduser() if args.out else images.default_out(prompt)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    out.print(f"[{ACCENT}]image[/]  {images.display_name(model)}  ·  {args.width} x {args.height}  ·  {args.steps} steps  ·  seed {args.seed}")
+    out.print(f"[{MUTED}]{prompt}[/]")
+    out.print(f"[{MUTED}]Ctrl+C stops it[/]")
+    command = images.command(
+        python, model, prompt, target, width=args.width, height=args.height,
+        steps=args.steps, seed=args.seed, reserve_gb=args.reserve_gb,
+    )
+    # stderr (mflux's progress bar) goes straight to the terminal; stdout
+    # carries image_stream's report lines and, last, its result as JSON.
+    # The script leaves with os._exit (MLX's Metal teardown has aborted), so
+    # multiprocessing's tracker warns about a semaphore it would have freed.
+    env = {**os.environ, "PYTHONWARNINGS": "ignore:resource_tracker:UserWarning"}
+    child = subprocess.Popen(command, stdout=subprocess.PIPE, text=True, bufsize=1, env=env)
+    result = None
+    try:
+        with MemoryWatch(swap_limit=IMAGE_SWAP_LIMIT, stop=child.kill) as watch:
+            for line in child.stdout:
+                line = line.rstrip()
+                if line.startswith("{"):
+                    try:
+                        result = json.loads(line)
+                        continue
+                    except ValueError:
+                        pass
+                if line:
+                    out.print(f"[{MUTED}]{line}[/]")
+            child.wait()
+    except KeyboardInterrupt:
+        child.kill()
+        child.wait()
+        raise
+    if watch.breach:
+        out.print(f"[red]stopped to protect the Mac:[/red] {watch.breach}")
+        return 1
+    if child.returncode != 0 or result is None or not target.is_file():
+        out.print(f"[red]error:[/red] the image run ended with code {child.returncode}")
+        return 1
+    out.print(
+        f"[{ACCENT}]done[/]  {target}\n"
+        f"[{MUTED}]{result['seconds']:.0f} s  ·  {result['resident_blocks']} of "
+        f"{result['resident_blocks'] + result['streamed_blocks']} blocks in memory  ·  "
+        f"peak {result['peak_mlx_gb']:.1f} GB[/]"
+    )
+    if not args.no_open and sys.platform == "darwin":
+        subprocess.run(["open", str(target)], check=False)
+    return 0
 
 
 def cmd_pull(args) -> int:
