@@ -33,26 +33,33 @@ from textual.widgets import Input, Label, Static
 from . import shell
 from .ui import ACCENT, ACCENT_DIM, INK, MUTED, WARN, banner_at
 
+# Message bands: yours a little lighter than the terminal, the answers in a
+# darker teal, so the two are told apart at a glance.
+YOU_BAND = "#26302F"
+AI_BAND = "#12201F"
+
 CSS = f"""
 Screen {{ background: ansi_default; layout: vertical; }}
 #banner {{ height: 9; padding: 1 2 0 2; background: ansi_default; }}
 #body {{ height: 1fr; padding: 1 2 0 2; background: ansi_default; scrollbar-size-vertical: 1;
          scrollbar-color: {ACCENT_DIM}; scrollbar-background: ansi_default; }}
 #body > Static {{ background: ansi_default; }}
-#body > .turn {{ margin-top: 1; }}
-#status {{ height: 1; padding: 0 2; color: {MUTED}; background: ansi_default; }}
-#entry {{ height: 3; margin: 0 2; padding: 0 1; background: ansi_default; border: round {ACCENT_DIM}; }}
-#entry:focus-within {{ border: round {ACCENT}; }}
+#body > .msg {{ width: 100%; padding: 1 2; margin-top: 1; }}
+#body > .you {{ background: {YOU_BAND}; }}
+#body > .ai {{ background: {AI_BAND}; }}
+#body > .meta {{ padding: 0 2; color: {MUTED}; }}
+#entry {{ height: 2; margin: 1 2 0 2; padding: 0 1; background: ansi_default; border-top: solid {ACCENT_DIM}; }}
+#entry:focus-within {{ border-top: solid {ACCENT}; }}
 #prompt {{ width: auto; height: 1; padding: 0 1 0 0; color: {ACCENT}; text-style: bold; background: ansi_default; }}
 Input {{ width: 1fr; height: 1; padding: 0; border: none; background: ansi_default; color: {INK}; }}
 Input:focus {{ border: none; }}
 Input > .input--placeholder {{ color: {ACCENT_DIM}; }}
 Input > .input--suggestion {{ color: {ACCENT_DIM}; }}
-#hints {{ height: 1; padding: 0 3; color: {ACCENT_DIM}; background: ansi_default; }}
+#bar {{ height: 1; padding: 0 3; background: ansi_default; }}
 """
 
-HOME_HINTS = "chat 1  ·  tune 1  ·  models  ·  help  ·  exit"
-CHAT_HINTS = "/bye menu  ·  /exit quit  ·  /clear  ·  Ctrl+C stops an answer  ·  Page Up / Down scroll"
+HOME_PLACEHOLDER = "type a command  ·  chat 1  ·  models  ·  help  ·  exit"
+CHAT_PLACEHOLDER = "write a message  ·  /bye menu  ·  /exit quit  ·  /clear  ·  Ctrl+C stops an answer"
 
 TOKENS = 512
 TEMPERATURE = 0.7
@@ -111,16 +118,17 @@ class FlowApp(App):
         self.chat_options = {"max_new_tokens": TOKENS, "temperature": TEMPERATURE, "top_p": TOP_P}
         self.answering = False
         self.started = time.monotonic()
+        self.note: str | Text = ""
+        self.engine_line = ""
 
     # -- layout -----------------------------------------------------------------
     def compose(self) -> ComposeResult:
         yield Static(id="banner")
         yield VerticalScroll(id="body")
-        yield Static(id="status")
         with Horizontal(id="entry"):
-            yield Label("flowllm ›", id="prompt")
-            yield History(placeholder="type a command", id="line")
-        yield Static(HOME_HINTS, id="hints")
+            yield Label("›", id="prompt")
+            yield History(placeholder=HOME_PLACEHOLDER, id="line")
+        yield Static(id="bar")
 
     def on_mount(self) -> None:
         self.query_one("#banner", Static).update(banner_at(0.0))
@@ -140,7 +148,30 @@ class FlowApp(App):
         return self.query_one("#body", VerticalScroll)
 
     def status(self, text: str | Text = "") -> None:
-        self.query_one("#status", Static).update(text)
+        """A short note at the end of the status bar: loading, stopped, the last speed."""
+        self.note = text
+        self.draw_bar()
+
+    def draw_bar(self) -> None:
+        """● name  ›  what runs it  ›  note  ›  free memory"""
+        from .backends.mlx_stream import available_memory
+
+        bar = Text("● ", style=f"bold {ACCENT}")
+        if self.mode == "chat":
+            bar.append(self.model_name, style=f"bold {INK}")
+            parts = [self.engine_line, self.note]
+        else:
+            bar.append("flowllm", style=f"bold {INK}")
+            parts = [f"{len(self.models)} models", self.note]
+        try:
+            parts.append(f"{available_memory(True) / 2**30:.1f} GB free")
+        except Exception:
+            pass
+        for part in parts:
+            if part:
+                bar.append(" › ", style=ACCENT_DIM)
+                bar.append_text(part if isinstance(part, Text) else Text(str(part), style=MUTED))
+        self.query_one("#bar", Static).update(bar)
 
     def say(self, renderable, classes: str = "") -> Static:
         widget = Static(renderable, classes=classes)
@@ -151,10 +182,8 @@ class FlowApp(App):
     def clear_body(self) -> None:
         self.body().remove_children()
 
-    def set_prompt(self, text: str, placeholder: str, hints: str) -> None:
-        self.query_one("#prompt", Label).update(text)
+    def set_prompt(self, placeholder: str) -> None:
         self.query_one(History).placeholder = placeholder
-        self.query_one("#hints", Static).update(hints)
 
     # -- home -----------------------------------------------------------------
     def show_home(self) -> None:
@@ -163,7 +192,7 @@ class FlowApp(App):
         self.clear_body()
         self.say(shell.menu(self.models, shell.machine_line()))
         self.body().scroll_home(animate=False)
-        self.set_prompt("flowllm ›", "type a command", HOME_HINTS)
+        self.set_prompt(HOME_PLACEHOLDER)
         self.status("")
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
@@ -244,8 +273,9 @@ class FlowApp(App):
         self.messages = []
         self.clear_body()
         self.model_name = next((m.name for m in self.models if m.ref == args.model), args.model.split("/")[-1])
-        self.set_prompt("you ›", "write a message", CHAT_HINTS)
-        self.status(Text(f"loading {self.model_name} …", style=ACCENT))
+        self.set_prompt(CHAT_PLACEHOLDER)
+        self.engine_line = ""
+        self.status(Text("loading …", style=ACCENT))
         self.load(args.model, args.draft, args.n_ctx, args.gpu_layers)
 
     @work(thread=True, exclusive=True, group="engine")
@@ -259,8 +289,8 @@ class FlowApp(App):
             self.call_from_thread(self.status, Text("/bye goes back to the menu", style=MUTED))
             return
         self.engine = engine
-        description = engine.describe()
-        self.call_from_thread(self.status, Text(f"{self.model_name} · {description}", style=MUTED))
+        self.engine_line = engine.describe()
+        self.call_from_thread(self.status, "")
 
     def chat_line(self, line: str) -> None:
         command = line.lower()
@@ -281,11 +311,8 @@ class FlowApp(App):
             self.say(Text("  still answering; Ctrl+C stops it", style=MUTED))
             return
         self.messages.append({"role": "user", "content": line})
-        you = Text("you  ", style=f"bold {ACCENT}")
-        you.append(line, style=INK)
-        # Each question starts a new block, a line below the last answer.
-        self.say(you, classes="turn" if len(self.messages) > 1 else "")
-        answer = self.say(Text("flowllm  ", style=f"bold {ACCENT}"))
+        self.say(Text(line, style=f"bold {INK}"), classes="msg you")
+        answer = self.say(Text("…", style=MUTED), classes="msg ai")
         self.answer(answer)
 
     @work(thread=True, group="answer")
@@ -301,9 +328,7 @@ class FlowApp(App):
                 if first is None:
                     first = time.perf_counter()
                 parts.append(piece)
-                text = Text("flowllm  ", style=f"bold {ACCENT}")
-                text.append("".join(parts), style=INK)
-                self.call_from_thread(self._show_answer, widget, text)
+                self.call_from_thread(self._show_answer, widget, Text("".join(parts).strip(), style=INK))
         except Exception as exc:
             self.call_from_thread(self.say, Text(f"  {exc}", style=WARN))
         finished = time.perf_counter()
@@ -316,7 +341,8 @@ class FlowApp(App):
         if first is not None and tokens > 1 and finished > first:
             rate = (tokens - 1) / (finished - first)
             note = f"{rate:.1f} tok/s · first word after {first - started:.2f} s"
-            self.call_from_thread(self.say, Text(note, style=MUTED))
+            self.call_from_thread(self.say, Text(note, style=MUTED), "meta")
+            self.call_from_thread(self.status, f"{rate:.1f} tok/s")
         self.answering = False
 
     def _show_answer(self, widget: Static, text: Text) -> None:

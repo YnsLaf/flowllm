@@ -77,7 +77,7 @@ def test_chat_clears_the_screen_streams_and_bye_goes_home(app):
             await _type(pilot, "chat 1")
             await pilot.pause(0.3)
             assert app.mode == "chat" and "commands" not in _text(app)
-            assert str(app.query_one("#prompt").render()) == "you ›"
+            assert "write a message" in app.query_one("#line").placeholder
             await _type(pilot, "hi")
             await pilot.pause(0.5)
             assert "Hallo Younes!" in _text(app)
@@ -108,6 +108,6 @@ def test_the_prompt_cannot_be_deleted(app):
             await pilot.click("#line")
             for _ in range(5):
                 await pilot.press("backspace")
-            assert str(app.query_one("#prompt").render()) == "flowllm ›"
+            assert str(app.query_one("#prompt").render()) == "›"
 
     asyncio.run(scenario())
