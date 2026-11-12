@@ -60,21 +60,19 @@ def _mlx_stream():
 
 
 def available_bytes() -> int:
-    """Free memory, counting what macOS gives back: inactive pages, or the file cache.
+    """Free pages plus the file cache, which macOS drops when memory is asked for.
 
-    mflux's environment has no psutil, so this reads vm_stat (the larger of
-    free + inactive, which is psutil's figure, and free + file-backed, as
-    flowllm's planner counts it), or sysconf off macOS.
+    mflux's environment has no psutil, so this reads vm_stat, or sysconf
+    off macOS. Inactive pages are not counted: macOS reclaims them by
+    compressing or swapping. Counted as free, they let 34 of 60 blocks stay
+    resident at 1024x1024, and the first step reached critical pressure.
     """
     if sys.platform != "darwin":
         return os.sysconf("SC_AVPHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
     text = subprocess.check_output(["vm_stat"], text=True, timeout=2)
     page = int(re.search(r"page size of (\d+)", text).group(1))
-
-    def pages(*labels: str) -> int:
-        return sum(int(m.group(1)) for label in labels if (m := re.search(rf"^{re.escape(label)}:\s+(\d+)", text, re.M)))
-
-    return page * max(pages("Pages free", "Pages inactive"), pages("Pages free", "File-backed pages"))
+    labels = ("Pages free", "File-backed pages")
+    return page * sum(int(m.group(1)) for label in labels if (m := re.search(rf"^{re.escape(label)}:\s+(\d+)", text, re.M)))
 
 
 def stream_blocks(blocks: list, index: dict, prefix: str, keep: int, depth: int = 3, workers: int = 2):
