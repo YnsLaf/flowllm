@@ -59,14 +59,14 @@ def test_the_intro_settles_into_the_still_banner():
     from flowllm import ui
 
     still = _plain(ui.banner())
-    # The mark and the wordmark are there, three lines lead into the F.
-    assert still.count("━") >= 3 and "█" in still
+    # The block letters are there, with their shadow edges.
+    assert "███████╗██╗" in still and "╚═╝" in still
     assert _plain(ui.banner_settle(ui.INTRO_SECONDS + 0.2)) == still
     assert _plain(ui.banner_settle(0.0)).count("█") < still.count("█")
     assert ui.banner_at(ui.INTRO_SECONDS + 5) is not None
 
 
-def test_the_stream_changes_colours_only():
+def test_the_light_changes_colours_only():
     from flowllm import ui
 
     still = _plain(ui.banner())
