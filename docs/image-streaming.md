@@ -44,6 +44,20 @@ in mflux's own environment (`uv tool install mflux`) and loads
   --out sign.png --reserve-gb 6
 ```
 
+From flowllm itself, the model is in the list on the home screen (kind
+`image`), found in the Hugging Face cache, and
+
+```
+image 9 a red fox in the snow
+flowllm image mflux-community/qwen-image-2512-mflux-q4 "a red fox in the snow" --steps 20
+```
+
+run that script in mflux's environment under the same memory watch as the
+selftest (stopped at critical pressure or 3 GB of new swap), save the
+picture to `~/flowllm-results/images/` and open it. `chat` on an image model
+says to use `image`. A 512 x 512 run with 2 steps that way: 34 s, 9 of 60
+blocks in memory with the default 6 GB reserve, peak 5.1 GB.
+
 `tests/test_image_stream.py` checks that a stack of blocks saved the way
 mflux saves Qwen-Image gives the same output streamed as resident, with
 none, some or all blocks streamed, over several passes.

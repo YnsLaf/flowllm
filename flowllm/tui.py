@@ -304,6 +304,7 @@ class FlowApp(App):
         if word == "models":
             self.show_home()
             return
+        typed = tokens[1] if len(tokens) > 1 else "<n>"
         tokens = shell.expand(tokens, self.models)
         from .cli import COMMANDS
 
@@ -311,6 +312,12 @@ class FlowApp(App):
             guess = shell.suggestion(tokens[0])
             hint = f"  did you mean {guess}?" if guess else "  type help for the commands"
             self.say(Text(f"  {tokens[0]}: not a flowllm command.{hint}", style=WARN))
+            return
+        if tokens[0] == "chat" and len(tokens) > 1 and tokens[1].startswith("image:"):
+            self.say(Text(f'  that model draws pictures: image {typed} "a red fox in the snow"', style=WARN))
+            return
+        if tokens[0] == "image" and len(tokens) < 3:
+            self.say(Text('  image needs a model and words: image 9 "a red fox in the snow"', style=WARN))
             return
         if tokens[0] == "chat":
             self.open_chat(tokens[1:])
