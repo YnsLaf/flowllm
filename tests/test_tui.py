@@ -114,3 +114,30 @@ def test_the_prompt_cannot_be_deleted(app):
             assert str(app.query_one("#prompt").render()) == "╰─"
 
     asyncio.run(scenario())
+
+
+@pytest.fixture
+def image_app(monkeypatch):
+    models = [shell.Model("tiny", "flowllm", "/models/tiny", 1024), shell.Model("qwen-image", "image", "image:/models/qi", 2**30)]
+    monkeypatch.setattr(shell, "find_models", lambda: models)
+    monkeypatch.setattr(shell, "machine_line", lambda: shell.Text("a Mac"))
+    ran = []
+    flow = tui.FlowApp(run_command=ran.append)
+    flow.ran = ran
+    flow.outside = lambda tokens: ran.append(tokens)
+    return flow
+
+
+def test_an_image_model_is_listed_and_draws_outside(image_app):
+    async def scenario():
+        async with image_app.run_test(size=(110, 40)) as pilot:
+            assert "qwen-image" in _text(image_app)
+            await _type(pilot, "chat 2")
+            assert image_app.mode == "home"
+            assert "that model draws pictures: image 2" in _text(image_app)
+            await _type(pilot, "image 2")
+            assert "image needs a model and words" in _text(image_app)
+            await _type(pilot, "image 2 a red fox")
+            assert image_app.ran == [["image", "image:/models/qi", "a", "red", "fox"]]
+
+    asyncio.run(scenario())

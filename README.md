@@ -79,6 +79,8 @@ That is still slow. A long answer takes minutes, not seconds. For models that fi
 
 All rows are measured, not estimated. Reports, settings, and the runs that failed are on the [progress page](docs/progress.md). The 32B method and every variant that was tried are in [`docs/llamacpp-backend.md`](docs/llamacpp-backend.md).
 
+**Images, too: Qwen-Image 20B (27.6 GB) on 16 GB.** Plain mflux reached critical memory pressure within 8 seconds. Streamed the same way (the text encoder layer by layer, then 44 of the 60 image blocks from the SSD each pass), it made a 1024 x 1024 image in 20 steps in 815 s, at 40 s per step, with swap growing by 0.34 GB; the GPU, not the SSD, sets that pace. In flowllm, the model shows up in the list, and `image <n> "a red fox in the snow"` draws one. Details and the failed first attempts: [`docs/image-streaming.md`](docs/image-streaming.md).
+
 ## How the 32B runs on 16 GB
 
 **MLX engine (fastest).** An MLX model folder runs on Apple's GPU. The first layers that fit stay in memory. Two threads read the remaining layers straight from the SSD into a fixed set of buffers, three layers ahead, past the page cache. A small model of the same family (Qwen2.5-1.5B) guesses the next four tokens, and one pass of the 32B checks them all. Per layer the GPU needs 2 to 7 ms and the SSD 47 ms, so the read sets the pace, and every accepted guess saves a whole read of the model.

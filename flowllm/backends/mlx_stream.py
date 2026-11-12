@@ -38,10 +38,10 @@ class TensorSpan:
     shape: tuple[int, ...]
 
 
-def read_index(model_dir: str | Path) -> dict[str, TensorSpan]:
-    """Byte ranges of every tensor in the model's safetensors shards."""
+def read_index(model_dir: str | Path, pattern: str = "model*.safetensors") -> dict[str, TensorSpan]:
+    """Byte ranges of every tensor in the safetensors shards matching ``pattern``."""
     index: dict[str, TensorSpan] = {}
-    for path in sorted(Path(model_dir).glob("model*.safetensors")):
+    for path in sorted(Path(model_dir).glob(pattern)):
         with path.open("rb") as handle:
             size = struct.unpack("<Q", handle.read(8))[0]
             header = json.loads(handle.read(size))
@@ -54,13 +54,18 @@ def read_index(model_dir: str | Path) -> dict[str, TensorSpan]:
     return index
 
 
-def layer_names(index: dict[str, TensorSpan], layer: int) -> list[str]:
-    prefix = f"model.layers.{layer}."
-    return sorted(name for name in index if name.startswith(prefix))
+# Where a stack of layers lives in the checkpoint: ``model.layers.3.`` for
+# mlx-lm models, ``transformer_blocks.3.`` or ``encoder.layers.3.`` elsewhere.
+LAYERS = "model.layers."
 
 
-def layer_bytes(index: dict[str, TensorSpan], layer: int) -> int:
-    return sum(index[name].end - index[name].start for name in layer_names(index, layer))
+def layer_names(index: dict[str, TensorSpan], layer: int, prefix: str = LAYERS) -> list[str]:
+    start = f"{prefix}{layer}."
+    return sorted(name for name in index if name.startswith(start))
+
+
+def layer_bytes(index: dict[str, TensorSpan], layer: int, prefix: str = LAYERS) -> int:
+    return sum(index[name].end - index[name].start for name in layer_names(index, layer, prefix))
 
 
 def read_layer(index: dict[str, TensorSpan], layer: int) -> dict[str, "object"]:
@@ -88,7 +93,7 @@ def tensor_views(index: dict[str, TensorSpan], slot, placed: dict[str, int]) -> 
     return out
 
 
-def read_layer_into(index: dict[str, TensorSpan], layer: int, slot) -> dict[str, int]:
+def read_layer_into(index: dict[str, TensorSpan], layer: int, slot, prefix: str = LAYERS) -> dict[str, int]:
     """Read a layer past the page cache into ``slot``, an evaluated uint8 MLX array.
 
     MLX memory can be written through numpy, so the SSD reads straight into
@@ -97,7 +102,7 @@ def read_layer_into(index: dict[str, TensorSpan], layer: int, slot) -> dict[str,
     """
     import numpy as np
 
-    names = sorted(layer_names(index, layer), key=lambda name: (index[name].file, index[name].start))
+    names = sorted(layer_names(index, layer, prefix), key=lambda name: (index[name].file, index[name].start))
     target = memoryview(np.array(slot, copy=False))
     placed: dict[str, int] = {}
     cursor = 0
@@ -148,13 +153,16 @@ class LayerPrefetcher:
     its block has run, so streaming never allocates and never grows.
     """
 
-    def __init__(self, index: dict[str, TensorSpan], order: list[int], depth: int = 3, workers: int = 2):
+    def __init__(
+        self, index: dict[str, TensorSpan], order: list[int], depth: int = 3, workers: int = 2, prefix: str = LAYERS
+    ):
         import mlx.core as mx
 
         self.index = index
         self.order = order
         self.depth = depth
-        size = max(layer_bytes(index, layer) for layer in order)
+        self.prefix = prefix
+        size = max(layer_bytes(index, layer, prefix) for layer in order)
         # depth layers ahead, one being computed, one spare for the reader.
         self._free = [mx.zeros((size,), dtype=mx.uint8) for _ in range(depth + 2)]
         mx.eval(self._free)
@@ -224,9 +232,9 @@ class LayerPrefetcher:
                 layer = self._wanted.pop(0)
                 slot = self._free.pop()
                 self._inflight.add(layer)
-            placed = read_layer_into(self.index, layer, slot)
+            placed = read_layer_into(self.index, layer, slot, self.prefix)
             with self._cond:
-                self.bytes_read += layer_bytes(self.index, layer)
+                self.bytes_read += layer_bytes(self.index, layer, self.prefix)
                 self._inflight.discard(layer)
                 self._held[layer] = slot
                 self._ready[layer] = (slot, placed)
@@ -261,13 +269,13 @@ class StreamedBlock:
         return out
 
 
-def resident_layers(index: dict[str, TensorSpan], n_layers: int, budget_bytes: int) -> int:
+def resident_layers(index: dict[str, TensorSpan], n_layers: int, budget_bytes: int, prefix: str = LAYERS) -> int:
     """How many of the first layers fit next to the non-layer weights."""
-    other = sum(span.end - span.start for name, span in index.items() if not name.startswith("model.layers."))
+    other = sum(span.end - span.start for name, span in index.items() if not name.startswith(prefix))
     left = budget_bytes - other
     count = 0
     for layer in range(n_layers):
-        size = layer_bytes(index, layer)
+        size = layer_bytes(index, layer, prefix)
         if left < size:
             break
         left -= size
