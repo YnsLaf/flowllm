@@ -21,6 +21,8 @@ class ChatEngine(Protocol):
 
     def describe(self) -> str: ...
 
+    def context_length(self) -> int | None: ...
+
     def close(self) -> None: ...
 
 
@@ -31,6 +33,10 @@ class TorchChat:
         from .engine import FlowLLM
 
         self.engine = FlowLLM(path, **engine_kwargs)
+        self.path = path
+
+    def context_length(self) -> int | None:
+        return config_context(self.path)
 
     def stream(self, messages, max_new_tokens, temperature, top_p):
         ids = self.engine.encode("", messages=messages)
@@ -57,6 +63,10 @@ class GgufChat:
         from .backends.llamacpp import LlamaCppSession
 
         self.session = LlamaCppSession(Path(path), n_ctx=n_ctx, n_gpu_layers=n_gpu_layers, draft=draft, draft_k=draft_k)
+
+    def context_length(self) -> int | None:
+        # The window llama.cpp was opened with, which is what fills up.
+        return int(self.session.plan.get("n_ctx") or 0) or None
 
     def stream(self, messages, max_new_tokens, temperature, top_p):
         yield from self.session.chat(messages, max_new_tokens, temperature, top_p)
@@ -87,6 +97,10 @@ class MlxChat:
             return MlxSession(path, draft=draft)
 
         self.session = self._call(load)
+        self.path = path
+
+    def context_length(self) -> int | None:
+        return config_context(self.path)
 
     def stream(self, messages, max_new_tokens, temperature, top_p):
         pieces: queue.Queue = queue.Queue()
@@ -120,7 +134,9 @@ class MlxChat:
 
     def describe(self) -> str:
         info = self._call(self.session.info)
-        where = f"experts {info['experts_cached']} cached" if info.get("experts_cached") else (
+        # "66 of 128 per layer" -> "66/128": it has to fit in one status line.
+        cached = str(info.get("experts_cached") or "").replace(" per layer", "").replace(" of ", "/")
+        where = f"experts {cached}" if cached else (
             f"{info['in_memory']} layers in memory, {info['on_disk']} streamed" if info.get("on_disk") else "all in memory"
         )
         tuned = " · tuned" if info.get("tuned") else ""
@@ -151,6 +167,21 @@ class MlxChat:
             if job is None:
                 return
             job()
+
+
+def config_context(model_dir: str) -> int | None:
+    """The context window a Hugging Face or MLX folder's config.json declares."""
+    import json
+
+    try:
+        config = json.loads((Path(model_dir) / "config.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    for key in ("max_position_embeddings", "max_sequence_length", "n_positions"):
+        value = config.get(key) or (config.get("text_config") or {}).get(key)
+        if value:
+            return int(value)
+    return None
 
 
 def open_engine(ref: str, draft="auto", n_ctx: int = 4096, n_gpu_layers: int | None = None) -> ChatEngine:
