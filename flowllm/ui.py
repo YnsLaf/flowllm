@@ -35,97 +35,38 @@ def format_bytes(n: int | None) -> str:
 
 # -- banner -------------------------------------------------------------------
 #
-# The logo's mark, an italic F fed by three speed lines, and the wordmark,
-# both drawn on a pixel grid and printed two pixel rows per text row with
-# half blocks. Every printed cell knows what it belongs to, so the
-# animations only change styles and the text never moves.
+# The name in block letters. Every printed cell knows what it is (a block or
+# an edge of its shadow), so the animations only change styles and the text
+# never moves: the letters settle out of noise, then a light runs across.
 
 TAGLINE = "stream layers   ·   keep what fits   ·   fetch only what fires"
 SUBTITLE = "open models, ordinary hardware"
 
-# The F: 10 pixel rows. Each pair of rows moves one pixel left (the slant).
-_F_ROWS = 10
-_F_WIDTH = 16
-# Speed lines on the text rows of the top arm, the middle arm and the foot.
-_LINES = {0: 8, 2: 6, 4: 4}
-_GLYPHS = {
-    "f": (".##", "#..", "###", "#..", "#..", "#.."),
-    "l": ("#", "#", "#", "#", "#", "#"),
-    "o": ("....", "....", ".##.", "#..#", "#..#", ".##."),
-    "w": (".....", ".....", "#...#", "#...#", "#.#.#", ".#.#."),
-    "m": (".....", ".....", "####.", "#.#.#", "#.#.#", "#.#.#"),
-}
-_WORD = "flowllm"
-_HALF = {(True, True): "█", (True, False): "▀", (False, True): "▄", (False, False): " "}
+BIG = (
+    "███████╗██╗      ██████╗ ██╗    ██╗██╗     ██╗     ███╗   ███╗",
+    "██╔════╝██║     ██╔═══██╗██║    ██║██║     ██║     ████╗ ████║",
+    "█████╗  ██║     ██║   ██║██║ █╗ ██║██║     ██║     ██╔████╔██║",
+    "██╔══╝  ██║     ██║   ██║██║███╗██║██║     ██║     ██║╚██╔╝██║",
+    "██║     ███████╗╚██████╔╝╚███╔███╔╝███████╗███████╗██║ ╚═╝ ██║",
+    "╚═╝     ╚══════╝ ╚═════╝  ╚══╝╚══╝ ╚══════╝╚══════╝╚═╝     ╚═╝",
+)
+LOGO_ROWS = len(BIG)
 
-# Seconds: the logo settles out of noise, then the lines stream.
+# Seconds: the letters settle out of noise, then the light starts running.
 INTRO_SECONDS = 1.4
 STREAM_SECONDS = 1.6
 
 
-def _f_pixels() -> list[list[bool]]:
-    grid = [[False] * _F_WIDTH for _ in range(_F_ROWS)]
-    for y in range(_F_ROWS):
-        left = 4 - y // 2
-        for x in range(left, left + 3):
-            grid[y][x] = True
-        if y < 2:
-            for x in range(left, left + 12 - (1 - y)):
-                grid[y][x] = True
-        if 4 <= y < 6:
-            for x in range(left, left + 9 - (5 - y)):
-                grid[y][x] = True
-    return grid
-
-
-def _word_pixels() -> list[list[bool]]:
-    rows = [[] for _ in range(6)]
-    for index, letter in enumerate(_WORD):
-        glyph = _GLYPHS[letter]
-        for y in range(6):
-            rows[y].extend(char == "#" for char in glyph[y])
-            if index < len(_WORD) - 1:
-                rows[y].append(False)
-    return rows
-
-
-def _halves(grid: list[list[bool]]) -> list[str]:
-    return ["".join(_HALF[(grid[y][x], grid[y + 1][x])] for x in range(len(grid[0]))) for y in range(0, len(grid), 2)]
-
-
 def logo_cells() -> list[list[tuple[str, str, float]]]:
-    """Five rows of ``(char, kind, position)``: kind is line, mark, word or space.
-
-    ``position`` runs from 0 at a line's left end to 1 at its right end, and
-    over the whole width for the other kinds.
-    """
-    mark = _halves(_f_pixels())
-    word = _halves(_word_pixels())
-    lead = max(_LINES.values()) + 1
-    width = lead + _F_WIDTH + 3 + len(word[0])
+    """Rows of ``(char, kind, position)``: kind is block, edge or space; position runs 0 to 1 across."""
+    width = max(len(row) for row in BIG)
     rows = []
-    for row in range(5):
-        cells: list[tuple[str, str, float]] = [(" ", "space", 0.0)] * lead
-        for char in mark[row]:
-            cells.append((char, "mark" if char != " " else "space", len(cells) / width))
-        length = _LINES.get(row, 0)
-        if length:
-            # The line ends one cell before the F's first cell in that row.
-            end = lead + len(mark[row]) - len(mark[row].lstrip()) - 1
-            for x in range(end - length, end):
-                cells[x] = ("━", "line", (x - end + length) / max(1, length - 1))
-        cells.extend((" ", "space", 0.0) for _ in range(3))
-        text = word[row - 1] if 1 <= row <= 3 else " " * len(word[0])
-        for char in text:
-            cells.append((char, "word" if char != " " else "space", len(cells) / width))
+    for row in BIG:
+        cells = []
+        for x, char in enumerate(row.ljust(width)):
+            kind = "space" if char == " " else "block" if char == "█" else "edge"
+            cells.append((char, kind, x / (width - 1)))
         rows.append(cells)
-    return _trim(rows)
-
-
-def _trim(rows):
-    """Drop columns that are empty in every row, on the left."""
-    while rows and all(row and row[0][1] == "space" for row in rows):
-        rows = [row[1:] for row in rows]
     return rows
 
 
@@ -137,10 +78,8 @@ def _mix(dark: str, light: str, level: float) -> str:
 
 
 def _still_style(kind: str, position: float) -> str:
-    if kind == "line":
-        # Dim at the tail, full teal where it meets the F.
-        return _mix(ACCENT_DIM, ACCENT, 0.25 + 0.75 * position)
-    return f"bold {INK}"
+    # Teal letters with a darker shadow, as block letters are usually drawn.
+    return f"bold {ACCENT}" if kind == "block" else ACCENT_DIM
 
 
 def _footer() -> list[Text]:
@@ -192,19 +131,20 @@ def banner_settle(t: float) -> Group:
 
 
 def banner_stream(t: float) -> Group:
-    """The lines streaming into the F: bright pulses run along each line."""
+    """A light running across the letters, again and again."""
+    width = len(BIG[0])
 
     def style_of(x, y, char, kind, position):
-        if kind != "line":
-            return char, _still_style(kind, position)
-        length = _LINES[y]
-        # Each line has its own pace; a pulse runs from tail to F and repeats.
-        speed = {0: 1.15, 2: 0.9, 4: 0.7}[y]
-        head = ((t * speed + y * 0.21) % 1.0) * (length + 3) - 1.5
-        distance = abs(position * (length - 1) - head)
-        glow = max(0.0, 1 - distance / 1.6)
-        base = 0.2 + 0.55 * position
-        return "━", _mix(ACCENT_DIM, "#E8FFFC", min(1.0, base + glow * 0.9)) if glow > 0.05 else _mix(ACCENT_DIM, ACCENT, base)
+        # About four seconds per pass, with a short dark gap between passes.
+        center = (t * 22) % (width + 30) - 15
+        distance = abs(x - center + y * 0.6)
+        if distance < 1.5:
+            return char, "bold #E8FFFC"
+        if distance < 7:
+            glow = 1 - distance / 7
+            base = ACCENT if kind == "block" else ACCENT_DIM
+            return char, f"bold {_mix(base, '#E8FFFC', glow * 0.8)}"
+        return char, _still_style(kind, position)
 
     return _render(style_of)
 
