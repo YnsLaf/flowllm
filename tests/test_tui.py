@@ -1,0 +1,113 @@
+"""The terminal app, driven by Textual's pilot with a fake model."""
+
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+
+pytest.importorskip("textual")
+
+from flowllm import shell, tui  # noqa: E402
+
+
+class FakeEngine:
+    def __init__(self):
+        self.closed = False
+
+    def stream(self, messages, max_new_tokens, temperature, top_p):
+        yield from ("Hallo", " ", "Younes", "!")
+
+    def count_tokens(self, text):
+        return len(text.split()) + 1
+
+    def describe(self):
+        return "fake engine"
+
+    def close(self):
+        self.closed = True
+
+
+@pytest.fixture
+def app(monkeypatch):
+    models = [shell.Model("tiny", "flowllm", "/models/tiny", 1024)]
+    monkeypatch.setattr(shell, "find_models", lambda: models)
+    monkeypatch.setattr(shell, "machine_line", lambda: shell.Text("a Mac"))
+    engine = FakeEngine()
+    monkeypatch.setattr("flowllm.chat_engines.open_engine", lambda ref, **kw: engine)
+    ran = []
+    flow = tui.FlowApp(run_command=ran.append)
+    flow.fake_engine = engine
+    flow.ran = ran
+    return flow
+
+
+def _text(app) -> str:
+    import io
+
+    from rich.console import Console
+
+    out = Console(record=True, width=110, file=io.StringIO())
+    for widget in app.query("#body Static"):
+        out.print(widget.content)
+    return out.export_text()
+
+
+async def _type(pilot, line: str) -> None:
+    await pilot.click("#line")
+    for char in line:
+        await pilot.press(char if char != " " else "space")
+    await pilot.press("enter")
+    await pilot.pause(0.2)
+
+
+def test_home_lists_the_models_and_refuses_unknown_commands(app):
+    async def scenario():
+        async with app.run_test(size=(110, 40)) as pilot:
+            assert "tiny" in _text(app)
+            await _type(pilot, "chta 1")
+            assert "did you mean chat" in _text(app)
+
+    asyncio.run(scenario())
+
+
+def test_chat_clears_the_screen_streams_and_bye_goes_home(app):
+    async def scenario():
+        async with app.run_test(size=(110, 40)) as pilot:
+            await _type(pilot, "chat 1")
+            await pilot.pause(0.3)
+            assert app.mode == "chat" and "commands" not in _text(app)
+            assert str(app.query_one("#prompt").render()) == "you"
+            await _type(pilot, "hi")
+            await pilot.pause(0.5)
+            assert "Hallo Younes!" in _text(app)
+            assert app.messages[-1] == {"role": "assistant", "content": "Hallo Younes!"}
+            await _type(pilot, "/bye")
+            await pilot.pause(0.3)
+            assert app.mode == "home" and "tiny" in _text(app)
+            assert app.fake_engine.closed
+
+    asyncio.run(scenario())
+
+
+def test_exit_in_a_chat_leaves_flowllm(app):
+    async def scenario():
+        async with app.run_test(size=(110, 40)) as pilot:
+            await _type(pilot, "chat 1")
+            await pilot.pause(0.3)
+            await _type(pilot, "/exit")
+            await pilot.pause(0.2)
+            assert app.return_code is not None or not app.is_running
+
+    asyncio.run(scenario())
+
+
+def test_the_prompt_cannot_be_deleted(app):
+    async def scenario():
+        async with app.run_test(size=(110, 40)) as pilot:
+            await pilot.click("#line")
+            for _ in range(5):
+                await pilot.press("backspace")
+            assert str(app.query_one("#prompt").render()) == "flowllm ›"
+
+    asyncio.run(scenario())

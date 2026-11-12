@@ -14,6 +14,7 @@ dependencies = [
     "safetensors>=0.4",
     "huggingface_hub>=0.23",
     "rich>=13",
+    "textual>=8",
     "psutil>=5.9",
     "numpy>=1.24",
     "matplotlib>=3.8",
@@ -61,7 +62,7 @@ flowllm = "flowllm.cli:main"
 include = ["flowllm*"]
 
 [tool.setuptools.package-data]
-flowllm = ["csrc/*", "webui/static/*"]
+flowllm = ["csrc/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

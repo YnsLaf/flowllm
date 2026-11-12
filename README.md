@@ -104,10 +104,10 @@ python3 -m venv .venv && source .venv/bin/activate
 python -m pip install --upgrade "pip>=23" "setuptools>=64" wheel
 pip install -e .
 CMAKE_ARGS="-DGGML_METAL=on" pip install llama-cpp-python   # for GGUF files and Ollama models
-flowllm ui
+flowllm
 ```
 
-`flowllm ui` opens a local chat app: conversations in a sidebar, a model picker, a library that searches Hugging Face for MLX and GGUF models and downloads them, benchmarks, and settings. A strip above the chat shows how many of the model's layers are in memory and how many are read from the SSD. From the terminal:
+`flowllm` on its own opens its terminal app and stays there until you type `exit`. The banner keeps streaming at the top; below it, in an area you scroll with the mouse wheel or Page Up and Page Down, are this Mac with its free memory, the models on it, numbered, and the commands. `chat 1` clears the screen and chats with the first model: `/bye` goes back to the menu, `/exit` leaves flowllm, Ctrl+C stops an answer. Other commands (`tune 1`, `info`, `selftest --big moe`) run in the plain terminal and come back with Enter. `flowllm chat <model>` opens the same app straight in a chat. The commands also run directly:
 
 ```bash
 pip install "mlx-lm==0.29.1"                   # for MLX models on Apple Silicon
@@ -139,9 +139,9 @@ A GGUF goes to llama.cpp automatically. Everything else goes to the flowllm engi
 
 | Command | What it does |
 |---|---|
-| `ui` | Local web page: chat, models, downloads, benchmarks, settings. |
+| (none) | The terminal app: models, commands, and chats until `exit`. |
 | `chat` | Talk to a prepared model, a GGUF, or `ollama:NAME:TAG`. |
-| `tune` | Measure the fastest safe settings for an MLX model on this Mac and keep them for `chat` and `ui`. |
+| `tune` | Measure the fastest safe settings for an MLX model on this Mac and keep them for `chat`. |
 | `selftest` | Prepare, benchmark, and zip a report. `--quick` (0.5B), `--big` (14B), `--big 32b`, `--big moe`. |
 | `prepare` | Split a Hugging Face checkpoint into layer shards, optionally `--quant int8` or `int4`. |
 | `plan` | Show which layers will be pinned and which streamed. |
