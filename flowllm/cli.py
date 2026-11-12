@@ -21,6 +21,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     parser.suggestion = suggest_command(argv)
     args = parser.parse_args(argv)
+    args.argv = list(argv)
     from .shell import interactive
     from .terminal_theme import TerminalTheme
     from .title import TitleStatus
@@ -45,15 +46,10 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _home(out) -> int:
-    """`flowllm` alone in a terminal: the banner on top, the menu, and a prompt until exit."""
-    from .shell import run_shell
-    from .ui import PinnedBanner
+    """`flowllm` alone in a terminal: the app, until exit."""
+    from .tui import run
 
-    if PinnedBanner.fits(out):
-        with PinnedBanner(out):
-            return run_shell(out, run_command)
-    show_banner(out)
-    return run_shell(out, run_command)
+    return run(run_command)
 
 
 def run_command(argv: list[str]) -> int:
@@ -387,15 +383,18 @@ def cmd_plan(args) -> int:
 
 
 def cmd_chat(args) -> int:
-    from .ui import PinnedBanner
+    from .shell import interactive
 
     out = console()
     if args.no_banner:
         return _chat(args, out)
-    if PinnedBanner.fits(out):
-        # The banner stays at the top and keeps streaming while you chat.
-        with PinnedBanner(out):
-            return _chat(args, out)
+    if interactive() and getattr(args, "argv", None):
+        # In a terminal the chat opens in the app: banner on top, the
+        # conversation scrollable, /bye to the menu, /exit to leave.
+        from .tui import run
+
+        start = [token for token in args.argv[args.argv.index("chat") + 1 :] if token != "--no-banner"]
+        return run(run_command, start_chat=start)
     show_banner(out, animate=out.is_terminal)
     return _chat(args, out)
 

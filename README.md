@@ -107,7 +107,7 @@ CMAKE_ARGS="-DGGML_METAL=on" pip install llama-cpp-python   # for GGUF files and
 flowllm
 ```
 
-`flowllm` on its own opens its home screen and stays there until you type `exit`. The banner keeps streaming at the top; below it are this Mac with its free memory, the models on it, numbered, and the commands. `chat 1` chats with the first model, `tune 1` tunes it, and every command comes back to the home screen when it ends. Tab completes commands and model numbers. The same commands also run directly:
+`flowllm` on its own opens its terminal app and stays there until you type `exit`. The banner keeps streaming at the top; below it, in an area you scroll with the mouse wheel or Page Up and Page Down, are this Mac with its free memory, the models on it, numbered, and the commands. `chat 1` clears the screen and chats with the first model: `/bye` goes back to the menu, `/exit` leaves flowllm, Ctrl+C stops an answer. Other commands (`tune 1`, `info`, `selftest --big moe`) run in the plain terminal and come back with Enter. `flowllm chat <model>` opens the same app straight in a chat. The commands also run directly:
 
 ```bash
 pip install "mlx-lm==0.29.1"                   # for MLX models on Apple Silicon
@@ -139,7 +139,7 @@ A GGUF goes to llama.cpp automatically. Everything else goes to the flowllm engi
 
 | Command | What it does |
 |---|---|
-| (none) | The home screen: models, commands, and a prompt until `exit`. |
+| (none) | The terminal app: models, commands, and chats until `exit`. |
 | `chat` | Talk to a prepared model, a GGUF, or `ollama:NAME:TAG`. |
 | `tune` | Measure the fastest safe settings for an MLX model on this Mac and keep them for `chat`. |
 | `selftest` | Prepare, benchmark, and zip a report. `--quick` (0.5B), `--big` (14B), `--big 32b`, `--big moe`. |
