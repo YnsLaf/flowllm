@@ -41,10 +41,56 @@ def test_banner_states_the_contract():
     from rich.console import Console
 
     out = Console(record=True, width=100)
-    out.print(banner(0.6))
+    out.print(banner())
     text = out.export_text()
     assert "stream layers" in text
-    assert "flowllm" in text
+    assert "open models, ordinary hardware" in text
+
+
+def _plain(group) -> str:
+    from rich.console import Console
+
+    out = Console(record=True, width=100, color_system=None)
+    out.print(group)
+    return out.export_text()
+
+
+def test_the_intro_settles_into_the_still_banner():
+    from flowllm import ui
+
+    still = _plain(ui.banner())
+    # The mark and the wordmark are there, three lines lead into the F.
+    assert still.count("━") >= 3 and "█" in still
+    assert _plain(ui.banner_settle(ui.INTRO_SECONDS + 0.2)) == still
+    assert _plain(ui.banner_settle(0.0)).count("█") < still.count("█")
+    assert ui.banner_at(ui.INTRO_SECONDS + 5) is not None
+
+
+def test_the_pinned_banner_redraws_only_its_lines_in_place():
+    import io
+
+    from rich.console import Console
+
+    from flowllm import ui
+
+    piped = Console(file=io.StringIO(), force_terminal=False)
+    assert not ui.PinnedBanner.fits(piped)
+    banner = ui.PinnedBanner(Console(file=io.StringIO(), force_terminal=True, color_system="truecolor"))
+    banner._cells = [(y, x) for y, row in enumerate(ui.logo_cells()) for x, (_c, kind, _p) in enumerate(row) if kind == "line"]
+    frame = banner._frame(0.5)
+    # Saved and restored cursor around absolute moves to each line cell.
+    assert frame.startswith("\0337") and frame.endswith("\0338")
+    assert frame.count("━") == len(banner._cells) == sum(ui._LINES.values())
+    first_y, first_x = banner._cells[0]
+    assert f"\033[{first_y + 1};{first_x + 1}H" in frame
+
+
+def test_the_stream_changes_colours_only():
+    from flowllm import ui
+
+    still = _plain(ui.banner())
+    for step in range(40):
+        assert _plain(ui.banner_stream(step * 0.07)) == still
 
 
 def test_info_and_welcome_commands():
