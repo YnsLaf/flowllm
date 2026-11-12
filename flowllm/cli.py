@@ -21,6 +21,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     parser.suggestion = suggest_command(argv)
     args = parser.parse_args(argv)
+    from .shell import interactive
     from .terminal_theme import TerminalTheme
     from .title import TitleStatus
 
@@ -28,6 +29,8 @@ def main(argv: list[str] | None = None) -> int:
         # In Apple's Terminal the tab shows flowllm's look while it runs.
         with TerminalTheme(), TitleStatus():
             if args.command is None:
+                if interactive() and not args.no_banner:
+                    return _home(console())
                 welcome(console(), animate=False if args.no_banner else None, clear=not args.no_banner)
                 return 0
             return args.func(args)
@@ -41,7 +44,34 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
 
-COMMANDS = ("info", "prepare", "plan", "chat", "predictor", "bench", "mps-check", "selftest", "ui", "pull")
+def _home(out) -> int:
+    """`flowllm` alone in a terminal: the banner on top, the menu, and a prompt until exit."""
+    from .shell import run_shell
+    from .ui import PinnedBanner
+
+    if PinnedBanner.fits(out):
+        with PinnedBanner(out):
+            return run_shell(out, run_command)
+    show_banner(out)
+    return run_shell(out, run_command)
+
+
+def run_command(argv: list[str]) -> int:
+    """One command from the home screen: no banner of its own, errors printed, never raised."""
+    parser = build_parser()
+    args = parser.parse_args([*argv, "--no-banner"] if argv and argv[0] in COMMANDS else argv)
+    if args.command is None:
+        return 0
+    try:
+        return args.func(args)
+    except Exception as exc:
+        console().print(f"[red]error:[/red] {exc}")
+        if args.debug:
+            console().print_exception()
+        return 1
+
+
+COMMANDS = ("info", "prepare", "plan", "chat", "predictor", "bench", "mps-check", "selftest", "ui", "pull", "tune")
 
 
 class _Parser(argparse.ArgumentParser):
