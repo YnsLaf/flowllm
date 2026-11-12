@@ -21,13 +21,15 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     parser.suggestion = suggest_command(argv)
     args = parser.parse_args(argv)
-    if args.command is None:
-        welcome(console(), animate=False if args.no_banner else None, clear=not args.no_banner)
-        return 0
+    from .terminal_theme import TerminalTheme
     from .title import TitleStatus
 
     try:
-        with TitleStatus():
+        # In Apple's Terminal the tab shows flowllm's look while it runs.
+        with TerminalTheme(), TitleStatus():
+            if args.command is None:
+                welcome(console(), animate=False if args.no_banner else None, clear=not args.no_banner)
+                return 0
             return args.func(args)
     except KeyboardInterrupt:
         console().print("\n[dim]stopped[/dim]")
