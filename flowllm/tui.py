@@ -41,12 +41,18 @@ Screen {{ background: ansi_default; layout: vertical; }}
 #body > Static {{ background: ansi_default; }}
 #body > .turn {{ margin-top: 1; }}
 #status {{ height: 1; padding: 0 2; color: {MUTED}; background: ansi_default; }}
-#entry {{ height: 3; padding: 0 1; background: ansi_default; }}
-#prompt {{ width: auto; padding: 1 1 0 1; color: {ACCENT}; text-style: bold; background: ansi_default; }}
-Input {{ width: 1fr; background: ansi_default; border: tall {ACCENT_DIM}; color: {INK}; }}
-Input:focus {{ border: tall {ACCENT}; }}
+#entry {{ height: 3; margin: 0 2; padding: 0 1; background: ansi_default; border: round {ACCENT_DIM}; }}
+#entry:focus-within {{ border: round {ACCENT}; }}
+#prompt {{ width: auto; height: 1; padding: 0 1 0 0; color: {ACCENT}; text-style: bold; background: ansi_default; }}
+Input {{ width: 1fr; height: 1; padding: 0; border: none; background: ansi_default; color: {INK}; }}
+Input:focus {{ border: none; }}
+Input > .input--placeholder {{ color: {ACCENT_DIM}; }}
 Input > .input--suggestion {{ color: {ACCENT_DIM}; }}
+#hints {{ height: 1; padding: 0 3; color: {ACCENT_DIM}; background: ansi_default; }}
 """
+
+HOME_HINTS = "chat 1  ·  tune 1  ·  models  ·  help  ·  exit"
+CHAT_HINTS = "/bye menu  ·  /exit quit  ·  /clear  ·  Ctrl+C stops an answer  ·  Page Up / Down scroll"
 
 TOKENS = 512
 TEMPERATURE = 0.7
@@ -113,7 +119,8 @@ class FlowApp(App):
         yield Static(id="status")
         with Horizontal(id="entry"):
             yield Label("flowllm ›", id="prompt")
-            yield History(placeholder="chat 1 · models · help · exit", id="line")
+            yield History(placeholder="type a command", id="line")
+        yield Static(HOME_HINTS, id="hints")
 
     def on_mount(self) -> None:
         self.query_one("#banner", Static).update(banner_at(0.0))
@@ -144,10 +151,10 @@ class FlowApp(App):
     def clear_body(self) -> None:
         self.body().remove_children()
 
-    def set_prompt(self, text: str, placeholder: str) -> None:
+    def set_prompt(self, text: str, placeholder: str, hints: str) -> None:
         self.query_one("#prompt", Label).update(text)
-        line = self.query_one(History)
-        line.placeholder = placeholder
+        self.query_one(History).placeholder = placeholder
+        self.query_one("#hints", Static).update(hints)
 
     # -- home -----------------------------------------------------------------
     def show_home(self) -> None:
@@ -156,8 +163,8 @@ class FlowApp(App):
         self.clear_body()
         self.say(shell.menu(self.models, shell.machine_line()))
         self.body().scroll_home(animate=False)
-        self.set_prompt("flowllm ›", "chat 1 · models · help · exit")
-        self.status(Text("Page Up / Page Down or the mouse wheel scroll", style=MUTED))
+        self.set_prompt("flowllm ›", "type a command", HOME_HINTS)
+        self.status("")
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
         line = event.value.strip()
@@ -237,7 +244,7 @@ class FlowApp(App):
         self.messages = []
         self.clear_body()
         self.model_name = next((m.name for m in self.models if m.ref == args.model), args.model.split("/")[-1])
-        self.set_prompt("you", "/bye back to the menu · /exit leaves flowllm · /clear")
+        self.set_prompt("you ›", "write a message", CHAT_HINTS)
         self.status(Text(f"loading {self.model_name} …", style=ACCENT))
         self.load(args.model, args.draft, args.n_ctx, args.gpu_layers)
 
