@@ -48,8 +48,8 @@ def _text(app) -> str:
     from rich.console import Console
 
     out = Console(record=True, width=110, file=io.StringIO())
-    for widget in app.query("#body Static"):
-        out.print(widget.content)
+    for widget in app.query("#body > *"):
+        out.print(getattr(widget, "text", None) or widget.content)
     return out.export_text()
 
 
@@ -82,6 +82,9 @@ def test_chat_clears_the_screen_streams_and_bye_goes_home(app):
             await pilot.pause(0.5)
             assert "Hallo Younes!" in _text(app)
             assert app.messages[-1] == {"role": "assistant", "content": "Hallo Younes!"}
+            # Both messages counted (the fake counts words plus one: 2 + 3), and the bar shows it.
+            assert app.tokens_total == 5
+            assert "5 tokens" in str(app.query_one("#bar").content)
             await _type(pilot, "/bye")
             await pilot.pause(0.3)
             assert app.mode == "home" and "tiny" in _text(app)
@@ -108,6 +111,6 @@ def test_the_prompt_cannot_be_deleted(app):
             await pilot.click("#line")
             for _ in range(5):
                 await pilot.press("backspace")
-            assert str(app.query_one("#prompt").render()) == "›"
+            assert str(app.query_one("#prompt").render()) == "╰─"
 
     asyncio.run(scenario())
