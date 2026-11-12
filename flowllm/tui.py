@@ -19,8 +19,12 @@ through.
 
 from __future__ import annotations
 
+import os
 import shlex
+import sys
 import time
+from contextlib import contextmanager
+from pathlib import Path
 
 from rich.console import Group
 from rich.text import Text
@@ -134,6 +138,13 @@ class Bubble(Widget):
         return out
 
 
+class _NoLog:
+    def terminal(self):
+        from contextlib import nullcontext
+
+        return nullcontext()
+
+
 class FlowApp(App):
     CSS = CSS
     TITLE = "flowllm"
@@ -148,6 +159,8 @@ class FlowApp(App):
         super().__init__()
         self.ansi_color = True
         self.run_command = run_command
+        # run() swaps in a StderrLog; without one, outside commands keep stderr as it is.
+        self.stderr = _NoLog()
         self.start_chat = start_chat
         self.models: list[shell.Model] = []
         self.mode = "home"
@@ -326,7 +339,7 @@ class FlowApp(App):
 
     def outside(self, tokens: list[str]) -> None:
         """Run a command in the plain terminal, then come back."""
-        with self.suspend():
+        with self.suspend(), self.stderr.terminal():
             try:
                 self.run_command(tokens)
             except KeyboardInterrupt:
@@ -498,6 +511,58 @@ class FlowApp(App):
                 pass
 
 
+LOG_PATH = Path.home() / ".cache" / "flowllm" / "app.log"
+
+
+class StderrLog:
+    """Keeps native warnings off the app's screen.
+
+    MLX and other native libraries write warnings straight to file
+    descriptor 2 (``mx.metal.device_info is deprecated ...`` on every
+    answer), and Textual draws on that same descriptor, so the warning
+    lands in the middle of the input line. While the app runs, descriptor 2
+    goes to a log file and Textual draws on a copy of the terminal.
+    ``terminal()`` gives descriptor 2 back for commands run outside the app.
+    """
+
+    def __init__(self, path: Path = LOG_PATH):
+        self.path = path
+        self._terminal = -1
+        self._log = -1
+
+    def __enter__(self) -> StderrLog:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        sys.stderr.flush()
+        self._terminal = os.dup(2)
+        self._log = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+        self._saved = sys.__stderr__
+        # Textual's driver writes to sys.__stderr__ when it starts.
+        sys.__stderr__ = os.fdopen(os.dup(self._terminal), "w", buffering=1, encoding="utf-8", errors="replace")
+        os.dup2(self._log, 2)
+        return self
+
+    @contextmanager
+    def terminal(self):
+        sys.stderr.flush()
+        os.dup2(self._terminal, 2)
+        try:
+            yield
+        finally:
+            sys.stderr.flush()
+            os.dup2(self._log, 2)
+
+    def __exit__(self, *exc) -> None:
+        sys.stderr.flush()
+        os.dup2(self._terminal, 2)
+        sys.__stderr__.close()
+        sys.__stderr__ = self._saved
+        os.close(self._terminal)
+        os.close(self._log)
+
+
 def run(run_command, start_chat: list[str] | None = None) -> int:
-    FlowApp(run_command, start_chat).run()
+    with StderrLog() as stderr:
+        app = FlowApp(run_command, start_chat)
+        app.stderr = stderr
+        app.run()
     return 0

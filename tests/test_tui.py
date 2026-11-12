@@ -141,3 +141,20 @@ def test_an_image_model_is_listed_and_draws_outside(image_app):
             assert image_app.ran == [["image", "image:/models/qi", "a", "red", "fox"]]
 
     asyncio.run(scenario())
+
+
+def test_native_stderr_goes_to_the_log_while_the_app_runs(tmp_path):
+    import os
+    import sys
+
+    log = tmp_path / "app.log"
+    before = sys.__stderr__
+    with tui.StderrLog(log) as stderr:
+        os.write(2, b"mx.metal.device_info is deprecated\n")
+        assert sys.__stderr__ is not before  # Textual draws on the copy of the terminal
+        with stderr.terminal():
+            assert os.path.samestat(os.fstat(2), os.fstat(sys.__stderr__.fileno()))
+        os.write(2, b"second warning\n")
+    assert log.read_text() == "mx.metal.device_info is deprecated\nsecond warning\n"
+    assert sys.__stderr__ is before
+    assert not os.path.samestat(os.fstat(2), os.stat(log))
