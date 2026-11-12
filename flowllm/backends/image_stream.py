@@ -60,20 +60,21 @@ def _mlx_stream():
 
 
 def available_bytes() -> int:
-    """Free memory plus the file cache macOS gives back (as flowllm's planner reads it)."""
-    import psutil
+    """Free memory, counting what macOS gives back: inactive pages, or the file cache.
 
-    available = int(psutil.virtual_memory().available)
-    if sys.platform == "darwin":
-        try:
-            text = subprocess.check_output(["vm_stat"], text=True, timeout=2)
-        except (OSError, subprocess.SubprocessError):
-            return available
-        page = int(re.search(r"page size of (\d+)", text).group(1))
-        pages = sum(int(m.group(1)) for label in ("Pages free", "File-backed pages")
-                    if (m := re.search(rf"^{re.escape(label)}:\s+(\d+)", text, re.M)))
-        available = max(available, page * pages)
-    return available
+    mflux's environment has no psutil, so this reads vm_stat (the larger of
+    free + inactive, which is psutil's figure, and free + file-backed, as
+    flowllm's planner counts it), or sysconf off macOS.
+    """
+    if sys.platform != "darwin":
+        return os.sysconf("SC_AVPHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
+    text = subprocess.check_output(["vm_stat"], text=True, timeout=2)
+    page = int(re.search(r"page size of (\d+)", text).group(1))
+
+    def pages(*labels: str) -> int:
+        return sum(int(m.group(1)) for label in labels if (m := re.search(rf"^{re.escape(label)}:\s+(\d+)", text, re.M)))
+
+    return page * max(pages("Pages free", "Pages inactive"), pages("Pages free", "File-backed pages"))
 
 
 def stream_blocks(blocks: list, index: dict, prefix: str, keep: int, depth: int = 3, workers: int = 2):
@@ -153,11 +154,17 @@ def generate(
     report(f"prompt encoded in {encode_seconds:.1f} s, {text_read / 1e9:.1f} GB read")
 
     # 2. The transformer: what fits stays, the rest streams.
-    blocks = model.transformer.transformer_blocks
+    count = len(model.transformer.transformer_blocks)
     budget = max(0, available_bytes() - reserve_bytes)
-    keep = ms.resident_layers(image_index, len(blocks), budget, TRANSFORMER)
-    image_reader = stream_blocks(blocks, image_index, TRANSFORMER, keep=keep, depth=3, workers=2)
-    report(f"transformer: {keep} of {len(blocks)} blocks in memory, {len(blocks) - keep} streamed (budget {budget / 2**30:.1f} GB)")
+    keep = ms.resident_layers(image_index, count, budget, TRANSFORMER)
+    report(f"transformer: {keep} of {count} blocks in memory, {count - keep} streamed (budget {budget / 2**30:.1f} GB)")
+    # The VAE decode needs room the resident blocks hold: drop the
+    # transformer as soon as the last step is done, as mflux's --low-ram does.
+    # Only the callback holds the reader, so dropping it frees the buffers.
+    release = ReleaseTransformer(
+        model, stream_blocks(model.transformer.transformer_blocks, image_index, TRANSFORMER, keep=keep, depth=3, workers=2)
+    )
+    model.callbacks.register(release)
 
     # 3. A tiled VAE decode, as mflux's --vae-tiling sets it.
     from mflux.models.common.vae.tiling_config import TilingConfig
@@ -170,21 +177,40 @@ def generate(
     )
     total = time.perf_counter() - started
     image.save(path=str(out), export_json_metadata=False, overwrite=True)
-    result = {
+    return {
         "seconds": round(total, 1),
         "encode_seconds": round(encode_seconds, 1),
         "denoise_seconds": round(float(image.generation_time), 1),
         "steps": steps,
+        "width": width,
+        "height": height,
         "resident_blocks": keep,
-        "streamed_blocks": len(blocks) - keep,
+        "streamed_blocks": count - keep,
         "text_encoder_read_gb": round(text_read / 1e9, 1),
-        "transformer_read_gb": round((image_reader.bytes_read if image_reader else 0) / 1e9, 1),
+        "transformer_read_gb": round(release.bytes_read / 1e9, 1),
         "peak_mlx_gb": round(mx.get_peak_memory() / 2**30, 2),
         "out": str(out),
     }
-    if image_reader:
-        image_reader.close()
-    return result
+
+
+class ReleaseTransformer:
+    """An mflux after-loop callback: frees the transformer and its read buffers before the VAE decode."""
+
+    def __init__(self, model, reader):
+        self.model = model
+        self.reader = reader
+        self.bytes_read = 0
+
+    def call_after_loop(self, seed, prompt, latents, config) -> None:
+        import mlx.core as mx
+
+        if self.reader is not None:
+            self.bytes_read = self.reader.bytes_read
+            self.reader.close()
+            self.reader = None
+        self.model.transformer = None
+        gc.collect()
+        mx.clear_cache()
 
 
 def main(argv: list[str] | None = None) -> int:
