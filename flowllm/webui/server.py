@@ -334,12 +334,16 @@ def make_server(port: int = 8642, app: App | None = None) -> ThreadingHTTPServer
     return server
 
 
-def serve(port: int = 8642, open_browser: bool = True) -> None:
+def serve(port: int = 8642, open_browser: bool = True, announce=None) -> None:
+    """Run the page until Ctrl+C. ``announce(url)`` replaces the two printed lines."""
     app = App()
     server = make_server(port, app)
     url = f"http://127.0.0.1:{server.server_address[1]}/"
-    print(f"flowllm ui  {url}")
-    print("Ctrl+C stops it.")
+    if announce is not None:
+        announce(url)
+    else:
+        print(f"flowllm ui  {url}")
+        print("Ctrl+C stops it.")
     if open_browser:
         threading.Timer(0.5, webbrowser.open, args=(url,)).start()
     try:

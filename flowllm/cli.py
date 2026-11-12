@@ -21,13 +21,15 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     parser.suggestion = suggest_command(argv)
     args = parser.parse_args(argv)
-    if args.command is None:
-        welcome(console(), animate=False if args.no_banner else None, clear=not args.no_banner)
-        return 0
+    from .terminal_theme import TerminalTheme
     from .title import TitleStatus
 
     try:
-        with TitleStatus():
+        # In Apple's Terminal the tab shows flowllm's look while it runs.
+        with TerminalTheme(), TitleStatus():
+            if args.command is None:
+                welcome(console(), animate=False if args.no_banner else None, clear=not args.no_banner)
+                return 0
             return args.func(args)
     except KeyboardInterrupt:
         console().print("\n[dim]stopped[/dim]")
@@ -359,9 +361,20 @@ def cmd_plan(args) -> int:
 
 
 def cmd_chat(args) -> int:
+    from .ui import PinnedBanner
+
     out = console()
-    if not args.no_banner:
-        show_banner(out, animate=out.is_terminal)
+    if args.no_banner:
+        return _chat(args, out)
+    if PinnedBanner.fits(out):
+        # The banner stays at the top and keeps streaming while you chat.
+        with PinnedBanner(out):
+            return _chat(args, out)
+    show_banner(out, animate=out.is_terminal)
+    return _chat(args, out)
+
+
+def _chat(args, out) -> int:
     from .backends.gguf_files import resolve as resolve_gguf
 
     mlx_dir = _resolve_mlx(args.model)
@@ -570,9 +583,27 @@ def cmd_pull(args) -> int:
 
 
 def cmd_ui(args) -> int:
+    from rich.text import Text
+
+    from .ui import clear_terminal, live_banner
     from .webui import serve
 
-    serve(port=args.port, open_browser=not args.no_open)
+    out = console()
+    if args.no_banner or not out.is_terminal:
+        serve(port=args.port, open_browser=not args.no_open)
+        return 0
+    # The page only waits for requests, so the banner keeps streaming
+    # above the address until Ctrl+C.
+    clear_terminal(out)
+    below: list = []
+
+    def announce(url: str) -> None:
+        line = Text("flowllm ui  ", style=f"bold {ACCENT}")
+        line.append(url, style="underline")
+        below.extend([line, Text("Ctrl+C stops it.", style=MUTED)])
+
+    with live_banner(out, below):
+        serve(port=args.port, open_browser=not args.no_open, announce=announce)
     return 0
 
 
