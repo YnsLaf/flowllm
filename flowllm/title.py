@@ -1,4 +1,4 @@
-"""CPU, memory and swap in the terminal's title bar while flowllm runs.
+"""The name, version, CPU and memory in the terminal's title bar while flowllm runs.
 
 A background thread rewrites the title once a second with an OSC 0 escape
 sequence. The old title is saved first and restored on exit, where the
@@ -12,44 +12,18 @@ import os
 import sys
 import threading
 
-_LEVELS = {1: "normal", 2: "warn", 4: "critical"}
-
-
-def status_title(cpu_percent: float, used: int, total: int, swap: int, pressure: int | None = None) -> str:
-    """``flowllm · CPU 42% · RAM 9.1/16 GB · swap 0.3 GB · pressure normal``"""
-    parts = [
-        "flowllm",
-        f"CPU {cpu_percent:.0f}%",
-        f"RAM {used / 2**30:.1f}/{total / 2**30:.0f} GB",
-        f"swap {swap / 2**30:.1f} GB",
-    ]
-    if pressure in _LEVELS:
-        parts.append(f"pressure {_LEVELS[pressure]}")
-    return " · ".join(parts)
-
-
-def _pressure() -> int | None:
-    if sys.platform != "darwin":
-        return None
-    import subprocess
-
-    try:
-        return int(subprocess.check_output(["sysctl", "-n", "kern.memorystatus_vm_pressure_level"], text=True, timeout=2))
-    except (OSError, ValueError, subprocess.SubprocessError):
-        return None
+def status_title(cpu_percent: float, used: int, total: int, version: str | None = None) -> str:
+    """``FlowLLM v0.2.0 · CPU 17% · RAM 12.4/16 GB``"""
+    if version is None:
+        from . import __version__ as version
+    return f"FlowLLM v{version} · CPU {cpu_percent:.0f}% · RAM {used / 2**30:.1f}/{total / 2**30:.0f} GB"
 
 
 def _sample() -> str:
     import psutil
 
     memory = psutil.virtual_memory()
-    return status_title(
-        psutil.cpu_percent(interval=None),
-        int(memory.total - memory.available),
-        int(memory.total),
-        int(psutil.swap_memory().used),
-        _pressure(),
-    )
+    return status_title(psutil.cpu_percent(interval=None), int(memory.total - memory.available), int(memory.total))
 
 
 class TitleStatus:

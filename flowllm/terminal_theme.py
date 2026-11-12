@@ -77,6 +77,21 @@ def profile_document() -> bytes:
         "TextBoldColor": _color(BOLD),
         "CursorColor": _color(CURSOR),
         "SelectionColor": _color(*SELECTION),
+        # The title is flowllm's own (name, version, CPU, memory): none of
+        # what Terminal adds by itself, such as the folder, the process
+        # name or the window size.
+        "ShowComponentsWhenTabHasCustomTitle": False,
+        "ShowRepresentedURLInTitle": False,
+        "ShowRepresentedURLPathInTitle": False,
+        "ShowActiveProcessInTitle": False,
+        "ShowActiveProcessArgumentsInTitle": False,
+        "ShowShellCommandInTitle": False,
+        "ShowTTYNameInTitle": False,
+        "ShowDimensionsInTitle": False,
+        "ShowWindowSettingsNameInTitle": False,
+        "ShowCommandKeyInTitle": False,
+        "ShowWorkingDirectoryInTabTitle": False,
+        "ShowActiveProcessInTabTitle": False,
     }
     return plistlib.dumps(profile, fmt=plistlib.FMT_XML)
 
@@ -95,6 +110,16 @@ def _quote(text: str) -> str:
 
 def has_profile() -> bool:
     return _osascript(f'tell application "Terminal" to exists settings set {_quote(PROFILE)}') == "true"
+
+
+def outdated_profile() -> bool:
+    """A profile from before the title settings: it still shows the window size."""
+    answer = _osascript(f'tell application "Terminal" to get title displays window size of settings set {_quote(PROFILE)}')
+    return answer == "true"
+
+
+def remove_profile() -> None:
+    _osascript(f'tell application "Terminal" to delete settings set {_quote(PROFILE)}')
 
 
 def install_profile(cache: Path | None = None) -> bool:
@@ -151,6 +176,8 @@ class TerminalTheme:
         return self
 
     def _apply(self) -> None:
+        if has_profile() and outdated_profile():
+            remove_profile()
         if not has_profile() and not install_profile():
             return
         self.previous = _osascript(
