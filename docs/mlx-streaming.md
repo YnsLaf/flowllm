@@ -1,6 +1,6 @@
 # MLX streaming: a 32B model at about 1 token per second on a 16 GB Mac
 
-`flowllm chat mlx:mlx-community/Qwen2.5-32B-Instruct-4bit` and the web page run an MLX model folder on Apple's GPU. When the model is larger than the memory budget, the first layers that fit stay resident and the rest are read from the SSD for every pass. A small model of the same family guesses ahead (speculative decoding).
+`flowllm chat mlx:mlx-community/Qwen2.5-32B-Instruct-4bit` runs an MLX model folder on Apple's GPU. When the model is larger than the memory budget, the first layers that fit stay resident and the rest are read from the SSD for every pass. A small model of the same family guesses ahead (speculative decoding).
 
 Everything below was measured on a MacBook Air M5 with 16 GB, macOS 27.0.1, MLX 0.32.4 and mlx-lm 0.29.1, on 2026-11-11, with `mlx-community/Qwen2.5-32B-Instruct-4bit` (18.4 GB, 64 layers of 274 MB).
 
@@ -33,7 +33,7 @@ The GPU is not the limit. The read is.
 | `mx.zeros` per layer on the GPU stream | The readers waited behind the compute. | A fixed pool of slots, allocated once. |
 | The same allocation on the CPU stream | 5.2 s per token, slower | Same fix. |
 | Views created on the reader threads | `There is no Stream(gpu, N) in current thread` | Build the views on the compute thread. |
-| The web page loads on one thread and answers on another | The same stream error | One worker thread does all MLX work. |
+| The web page (removed since) loaded on one thread and answered on another | The same stream error | One worker thread does all MLX work. |
 | Budget = free memory − 4 GB | Critical memory pressure (MLX memory is wired) | Reserve 6.5 GB. |
 
 ## Results
@@ -58,7 +58,7 @@ Sampling at temperature 0.7, German, `flowllm chat`, 15 resident layers, 1.5B dr
 
 - "Hallo! Wer bist du?": 1.00 tok/s
 - "Erkläre einem 16-Jährigen in drei Sätzen, was ein neuronales Netz ist.": 0.82 tok/s (cut at 90 tokens)
-- Through the web page's chat session, "Was ist die Hauptstadt von Frankreich? Ein Satz.": 1.78 tok/s, 9 tokens, first token after 3.4 s.
+- Through the web page's chat session (the web page was removed since), "Was ist die Hauptstadt von Frankreich? Ein Satz.": 1.78 tok/s, 9 tokens, first token after 3.4 s.
 
 For comparison, on the same Mac with the GGUF of the same model: Ollama 0.047 tok/s, llama.cpp 0.050, and flowllm on llama.cpp 0.177 without a draft.
 

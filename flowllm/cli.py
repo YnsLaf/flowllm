@@ -21,6 +21,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     parser.suggestion = suggest_command(argv)
     args = parser.parse_args(argv)
+    args.argv = list(argv)
+    from .shell import interactive
     from .terminal_theme import TerminalTheme
     from .title import TitleStatus
 
@@ -28,6 +30,8 @@ def main(argv: list[str] | None = None) -> int:
         # In Apple's Terminal the tab shows flowllm's look while it runs.
         with TerminalTheme(), TitleStatus():
             if args.command is None:
+                if interactive() and not args.no_banner:
+                    return _home(console())
                 welcome(console(), animate=False if args.no_banner else None, clear=not args.no_banner)
                 return 0
             return args.func(args)
@@ -41,7 +45,29 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
 
-COMMANDS = ("info", "prepare", "plan", "chat", "predictor", "bench", "mps-check", "selftest", "ui", "pull")
+def _home(out) -> int:
+    """`flowllm` alone in a terminal: the app, until exit."""
+    from .tui import run
+
+    return run(run_command)
+
+
+def run_command(argv: list[str]) -> int:
+    """One command from the home screen: no banner of its own, errors printed, never raised."""
+    parser = build_parser()
+    args = parser.parse_args([*argv, "--no-banner"] if argv and argv[0] in COMMANDS else argv)
+    if args.command is None:
+        return 0
+    try:
+        return args.func(args)
+    except Exception as exc:
+        console().print(f"[red]error:[/red] {exc}")
+        if args.debug:
+            console().print_exception()
+        return 1
+
+
+COMMANDS = ("info", "prepare", "plan", "chat", "predictor", "bench", "mps-check", "selftest", "pull", "tune")
 
 
 class _Parser(argparse.ArgumentParser):
@@ -181,10 +207,6 @@ def build_parser() -> _Parser:
     selftest.add_argument("--no-wait", action="store_true", help="--big moe: start without freeing memory first")
     selftest.set_defaults(func=cmd_selftest)
 
-    ui = sub.add_parser("ui", parents=[common], help="open the local web page: chat, models, benchmarks, settings")
-    ui.add_argument("--port", type=int, default=8642)
-    ui.add_argument("--no-open", action="store_true", help="do not open a browser tab")
-    ui.set_defaults(func=cmd_ui)
 
     pull = sub.add_parser("pull", parents=[common], help="download a model repo, or one GGUF file, from Hugging Face")
     pull.add_argument("repo", help="repo id, for example mlx-community/Qwen2.5-7B-Instruct-4bit")
@@ -361,15 +383,18 @@ def cmd_plan(args) -> int:
 
 
 def cmd_chat(args) -> int:
-    from .ui import PinnedBanner
+    from .shell import interactive
 
     out = console()
     if args.no_banner:
         return _chat(args, out)
-    if PinnedBanner.fits(out):
-        # The banner stays at the top and keeps streaming while you chat.
-        with PinnedBanner(out):
-            return _chat(args, out)
+    if interactive() and getattr(args, "argv", None):
+        # In a terminal the chat opens in the app: banner on top, the
+        # conversation scrollable, /bye to the menu, /exit to leave.
+        from .tui import run
+
+        start = [token for token in args.argv[args.argv.index("chat") + 1 :] if token != "--no-banner"]
+        return run(run_command, start_chat=start)
     show_banner(out, animate=out.is_terminal)
     return _chat(args, out)
 
@@ -582,31 +607,6 @@ def cmd_pull(args) -> int:
     return 0
 
 
-def cmd_ui(args) -> int:
-    from rich.text import Text
-
-    from .ui import clear_terminal, live_banner
-    from .webui import serve
-
-    out = console()
-    if args.no_banner or not out.is_terminal:
-        serve(port=args.port, open_browser=not args.no_open)
-        return 0
-    # The page only waits for requests, so the banner keeps streaming
-    # above the address until Ctrl+C.
-    clear_terminal(out)
-    below: list = []
-
-    def announce(url: str) -> None:
-        line = Text("flowllm ui  ", style=f"bold {ACCENT}")
-        line.append(url, style="underline")
-        below.extend([line, Text("Ctrl+C stops it.", style=MUTED)])
-
-    with live_banner(out, below):
-        serve(port=args.port, open_browser=not args.no_open, announce=announce)
-    return 0
-
-
 def cmd_tune(args) -> int:
     mlx_path = _resolve_mlx(args.model)
     if mlx_path is not None:
@@ -654,7 +654,7 @@ def _tune_mlx(args, path: Path, out) -> int:
         f"\n[{ACCENT}]kept[/]  {best.knobs.label()}  {best.tokens_per_second:.2f} tok/s"
         f"  (defaults {defaults.tokens_per_second:.2f}, {gain:+.0%})"
     )
-    out.print(f"[dim]saved to {STORE_PATH}; chat and the web page use it from now on[/dim]")
+    out.print(f"[dim]saved to {STORE_PATH}; chat uses it from now on[/dim]")
     return 0
 
 

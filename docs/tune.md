@@ -49,7 +49,7 @@ A draft model's memory comes out of the expert cache, not the reserve.
 
 The result goes to `~/.cache/flowllm/tuned.json`, keyed by the chip and RAM
 (`Apple M5, 16 GB`) and by the model's repo and size. `MlxSession`, used by
-`flowllm chat` and the web page, reads it, and anything the caller sets
+`flowllm chat` and the home screen, reads it, and anything the caller sets
 explicitly still wins.
 
 ## Measured
