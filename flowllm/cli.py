@@ -71,7 +71,7 @@ def run_command(argv: list[str]) -> int:
         return 1
 
 
-COMMANDS = ("info", "prepare", "plan", "chat", "predictor", "bench", "mps-check", "selftest", "ui", "pull", "tune")
+COMMANDS = ("info", "prepare", "plan", "chat", "predictor", "bench", "mps-check", "selftest", "pull", "tune")
 
 
 class _Parser(argparse.ArgumentParser):
@@ -211,10 +211,6 @@ def build_parser() -> _Parser:
     selftest.add_argument("--no-wait", action="store_true", help="--big moe: start without freeing memory first")
     selftest.set_defaults(func=cmd_selftest)
 
-    ui = sub.add_parser("ui", parents=[common], help="open the local web page: chat, models, benchmarks, settings")
-    ui.add_argument("--port", type=int, default=8642)
-    ui.add_argument("--no-open", action="store_true", help="do not open a browser tab")
-    ui.set_defaults(func=cmd_ui)
 
     pull = sub.add_parser("pull", parents=[common], help="download a model repo, or one GGUF file, from Hugging Face")
     pull.add_argument("repo", help="repo id, for example mlx-community/Qwen2.5-7B-Instruct-4bit")
@@ -612,31 +608,6 @@ def cmd_pull(args) -> int:
     return 0
 
 
-def cmd_ui(args) -> int:
-    from rich.text import Text
-
-    from .ui import clear_terminal, live_banner
-    from .webui import serve
-
-    out = console()
-    if args.no_banner or not out.is_terminal:
-        serve(port=args.port, open_browser=not args.no_open)
-        return 0
-    # The page only waits for requests, so the banner keeps streaming
-    # above the address until Ctrl+C.
-    clear_terminal(out)
-    below: list = []
-
-    def announce(url: str) -> None:
-        line = Text("flowllm ui  ", style=f"bold {ACCENT}")
-        line.append(url, style="underline")
-        below.extend([line, Text("Ctrl+C stops it.", style=MUTED)])
-
-    with live_banner(out, below):
-        serve(port=args.port, open_browser=not args.no_open, announce=announce)
-    return 0
-
-
 def cmd_tune(args) -> int:
     mlx_path = _resolve_mlx(args.model)
     if mlx_path is not None:
@@ -684,7 +655,7 @@ def _tune_mlx(args, path: Path, out) -> int:
         f"\n[{ACCENT}]kept[/]  {best.knobs.label()}  {best.tokens_per_second:.2f} tok/s"
         f"  (defaults {defaults.tokens_per_second:.2f}, {gain:+.0%})"
     )
-    out.print(f"[dim]saved to {STORE_PATH}; chat and the web page use it from now on[/dim]")
+    out.print(f"[dim]saved to {STORE_PATH}; chat uses it from now on[/dim]")
     return 0
 
 

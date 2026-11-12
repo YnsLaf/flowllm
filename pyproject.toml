@@ -61,7 +61,7 @@ flowllm = "flowllm.cli:main"
 include = ["flowllm*"]
 
 [tool.setuptools.package-data]
-flowllm = ["csrc/*", "webui/static/*"]
+flowllm = ["csrc/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
