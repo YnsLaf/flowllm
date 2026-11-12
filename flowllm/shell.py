@@ -28,7 +28,7 @@ LEAVE = {"exit", "quit", "q"}
 TAKES_MODEL = {"chat", "tune", "plan"}
 
 GROUPS = (
-    ("talk", (("chat <n>", "chat with model n from the list"), ("ui", "the chat page in your browser"))),
+    ("talk", (("chat <n>", "chat with model n from the list"),)),
     ("models", (("models", "list the models again"), ("pull <repo>", "download a model from Hugging Face"))),
     ("speed", (
         ("tune <n>", "find the fastest safe settings for model n"),
@@ -51,10 +51,9 @@ class Model:
 def find_models() -> list[Model]:
     """MLX folders, GGUF files (Ollama's included) and prepared flowllm models."""
     from .backends.gguf_files import scan
-    from .webui import library
-    from .webui.settings import Settings
+    from .models import MODEL_DIRS, scan_prepared
 
-    directories = Settings().model_dirs
+    directories = MODEL_DIRS
     found: list[Model] = []
     try:
         from .backends.mlx_stream import model_bytes, repo_name, scan_mlx
@@ -67,7 +66,7 @@ def find_models() -> list[Model]:
     for entry in scan(directories):
         ref = f"ollama:{entry.name}" if entry.origin == "ollama" else entry.path
         found.append(Model(entry.name, "Ollama" if entry.origin == "ollama" else "GGUF", ref, entry.size_bytes))
-    for entry in library.scan_prepared(directories):
+    for entry in scan_prepared(directories):
         found.append(Model(entry.name, "flowllm", entry.path, entry.size_bytes))
     return found
 

@@ -333,22 +333,6 @@ class PinnedBanner:
             pass
 
 
-def live_banner(out: Console, below=()):
-    """A Live display whose banner keeps streaming, for commands that only wait.
-
-    ``below`` are renderables shown under it. Use as a context manager.
-    """
-    from rich.live import Live
-
-    started = time.monotonic()
-    return Live(
-        get_renderable=lambda: Group(banner_at(time.monotonic() - started), Text(""), *below),
-        console=out,
-        refresh_per_second=20,
-        transient=False,
-    )
-
-
 def command_table() -> Table:
     table = Table(box=None, pad_edge=False, show_header=False)
     table.add_column(style=f"bold {ACCENT}", min_width=12)
