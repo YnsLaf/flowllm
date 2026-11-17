@@ -9,20 +9,25 @@ let package = Package(
     ],
     targets: [
         .target(
-            name: "FlowLLMCore",
-            path: "Sources/FlowLLMCore",
+            name: "FlowLLMKit",
+            path: "Sources",
             swiftSettings: [.swiftLanguageMode(.v6)]
         ),
         .executableTarget(
             name: "FlowLLM",
-            dependencies: ["FlowLLMCore"],
-            path: "Sources/FlowLLMUI",
+            dependencies: ["FlowLLMKit"],
+            path: "App",
             swiftSettings: [.swiftLanguageMode(.v6)]
         ),
         .testTarget(
             name: "FlowLLMCoreTests",
-            dependencies: ["FlowLLMCore"],
+            dependencies: ["FlowLLMKit"],
             path: "Tests/FlowLLMCoreTests"
+        ),
+        .testTarget(
+            name: "FlowLLMSnapshotTests",
+            dependencies: ["FlowLLMKit"],
+            path: "Tests/FlowLLMSnapshotTests"
         ),
     ]
 )

@@ -1,5 +1,5 @@
 import XCTest
-@testable import FlowLLMCore
+@testable import FlowLLMKit
 
 final class ContractTests: XCTestCase {
     func testDownloadRefusesUntilConfirmed() {

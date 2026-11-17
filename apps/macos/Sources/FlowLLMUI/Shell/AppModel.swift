@@ -1,4 +1,3 @@
-import FlowLLMCore
 import Foundation
 import Observation
 
@@ -9,7 +8,7 @@ import Observation
 /// relaunch can post them again; the child process itself does not survive quit.
 @MainActor
 @Observable
-final class AppModel {
+public final class AppModel {
     var section: AppSection = .chat
     var phase: EnginePhase = .stopped
     var version = ""
@@ -71,8 +70,10 @@ final class AppModel {
     let ledgerURL: URL
     var lastSystemRefresh = Date.distantPast
     var toolTask: Task<Void, Never>?
+    private let launchesEngine: Bool
 
-    init(autostart: Bool = true, defaults: UserDefaults = .standard, ledgerURL: URL? = nil) {
+    public init(autostart: Bool = true, defaults: UserDefaults = .standard, ledgerURL: URL? = nil) {
+        launchesEngine = autostart
         settings = SettingsStore.load(defaults: defaults)
         let url = ledgerURL ?? DownloadLedger.defaultURL
         ledgerURL = url
@@ -84,7 +85,7 @@ final class AppModel {
     }
 
     func boot() {
-        guard !booted else { return }
+        guard launchesEngine, !booted else { return }
         booted = true
         commandLine = ServeCommand.display(python: settings.pythonURL.path, fakeEngine: settings.fakeEngine)
         listenTask = Task { [weak self] in

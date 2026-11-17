@@ -1,4 +1,3 @@
-import FlowLLMCore
 import SwiftUI
 
 struct ChatView: View {

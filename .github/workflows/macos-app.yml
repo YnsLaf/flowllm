@@ -19,12 +19,18 @@ jobs:
       - uses: actions/checkout@v4
       - name: Swift version
         run: swift --version
-      - name: Unit tests
+      - name: Unit tests and screen snapshots
         working-directory: apps/macos
+        env:
+          SNAPSHOT_DIR: ${{ github.workspace }}/apps/macos/build/snapshots
         run: swift test
       - name: Build FlowLLM.app
         working-directory: apps/macos
         run: make app
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flowllm-snapshots
+          path: apps/macos/build/snapshots/*.png
       - uses: actions/upload-artifact@v4
         with:
           name: FlowLLM-app

@@ -1,4 +1,3 @@
-import FlowLLMCore
 import Foundation
 
 extension AppModel {

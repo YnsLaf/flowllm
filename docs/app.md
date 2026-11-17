@@ -50,7 +50,7 @@ The sidebar is a source list (`NavigationSplitView`, `.sidebar`), the same struc
 ## Known gaps
 
 - The logo is not drawn. The placeholder is temporary.
-- Snapshot images of the screens are not produced yet.
+- Screen snapshots are written by `swift test` to `apps/macos/build/snapshots/` and uploaded as the `flowllm-snapshots` artifact. Each PNG is named `<screen>-light.png` or `<screen>-dark.png` for `chat-empty`, `chat-thread`, `models`, `models-confirm`, `images`, `bench`, `reports`, `system`, `settings`, and `palette`. The footer on each image says the figures are a layout fixture, not measurements. The built app is the `FlowLLM-app` artifact.
 - Self-test, tune, bench, and image jobs warn that they can download, then start. They do not resolve a byte total first, because those routes do not name a single file the way `/v1/models/resolve` does. `big` sends `size` of `14b`, `32b`, or `moe`.
 - A download's path is whatever the job result reports. Resolve does not include a destination path.
 - One tool job at a time. A confirmed download can run beside it.

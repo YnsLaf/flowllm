@@ -1,5 +1,4 @@
 import AppKit
-import FlowLLMCore
 import SwiftUI
 
 enum Pasteboard {

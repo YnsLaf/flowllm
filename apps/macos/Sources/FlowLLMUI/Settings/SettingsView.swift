@@ -1,6 +1,8 @@
 import SwiftUI
 
-struct SettingsView: View {
+public struct SettingsView: View {
+    public init() {}
+
     @Environment(AppModel.self) private var model
 
     var body: some View {
