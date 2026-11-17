@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "flowllm"
-version = "0.2.0"
+dynamic = ["version"]
 description = "Run Hugging Face LLMs on ordinary hardware by pinning the layers that fit and streaming only the parameters you need"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -17,7 +17,6 @@ dependencies = [
     "textual>=8",
     "psutil>=5.9",
     "numpy>=1.24",
-    "matplotlib>=3.8",
 ]
 authors = [{ name = "YnsLaf" }]
 keywords = [
@@ -50,10 +49,16 @@ Issues = "https://github.com/YnsLaf/flowllm/issues"
 Author = "https://github.com/YnsLaf"
 
 [project.optional-dependencies]
-dev = ["pytest>=8"]
+dev = ["pytest>=8", "pytest-timeout>=2.3", "ruff>=0.6", "build>=1.2", "twine>=5"]
 llamacpp = ["llama-cpp-python>=0.3"]
 # mlx-lm 0.30+ needs transformers 5; the flowllm engine needs transformers 4.
-mlx = ["mlx>=0.20", "mlx-lm==0.29.1"]
+mlx = [
+    "mlx>=0.20; sys_platform == 'darwin' and platform_machine == 'arm64'",
+    "mlx-lm==0.29.1; sys_platform == 'darwin' and platform_machine == 'arm64'",
+]
+cuda = []
+bench = ["matplotlib>=3.8"]
+mac = ["flowllm[mlx,llamacpp]"]
 
 [project.scripts]
 flowllm = "flowllm.cli:main"
@@ -62,7 +67,10 @@ flowllm = "flowllm.cli:main"
 include = ["flowllm*"]
 
 [tool.setuptools.package-data]
-flowllm = ["csrc/*"]
+flowllm = ["csrc/*", "registry.json"]
+
+[tool.setuptools.dynamic]
+version = {attr = "flowllm.__version__"}
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
