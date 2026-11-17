@@ -40,6 +40,7 @@ struct JobsView: View {
                         Text(record.prepare == .none ? "" : record.prepare.title)
                     }
                 }
+                .scrollContentBackground(.hidden)
             }
         }
         .navigationTitle("Downloads")

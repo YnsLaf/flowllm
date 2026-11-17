@@ -57,6 +57,7 @@ struct SystemView: View {
             }
         }
         .formStyle(.grouped)
+        .scrollContentBackground(.hidden)
         .navigationTitle("System")
         .flowSubtitle("Figures come from the engine. A missing probe stays blank.")
     }

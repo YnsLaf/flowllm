@@ -45,6 +45,7 @@ struct BenchView: View {
             }
         }
         .formStyle(.grouped)
+        .scrollContentBackground(.hidden)
         .navigationTitle("Bench")
     }
 
@@ -91,6 +92,7 @@ struct SelfTestView: View {
             }
         }
         .formStyle(.grouped)
+        .scrollContentBackground(.hidden)
         .navigationTitle("Self-test")
     }
 }
@@ -118,6 +120,7 @@ struct TuneView: View {
             }
         }
         .formStyle(.grouped)
+        .scrollContentBackground(.hidden)
         .navigationTitle("Tune")
     }
 }

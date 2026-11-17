@@ -14,6 +14,7 @@ struct ReportsView: View {
                 Text(Reading.when(report.date, fallbackID: report.id))
             }
         }
+        .scrollContentBackground(.hidden)
         .navigationTitle("Reports")
         .flowSubtitle("Charts use only a numeric series stored in the file.")
         .inspector(isPresented: showingDetail) {

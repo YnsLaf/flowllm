@@ -38,6 +38,7 @@ struct ImageStudioView: View {
                 }
             }
             .formStyle(.grouped)
+            .scrollContentBackground(.hidden)
             .frame(minWidth: 340, idealWidth: 400, maxWidth: 460)
             preview
                 .frame(maxWidth: .infinity, maxHeight: .infinity)

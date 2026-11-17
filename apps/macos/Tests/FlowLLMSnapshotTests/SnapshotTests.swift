@@ -214,6 +214,8 @@ final class SnapshotTests: XCTestCase {
         window.appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
         let hosting = NSHostingView(rootView: canvas)
         hosting.sizingOptions = []
+        hosting.wantsLayer = true
+        hosting.layer?.backgroundColor = NSColor.clear.cgColor
         hosting.frame = NSRect(origin: .zero, size: windowSize)
         window.contentView = hosting
         window.setFrame(NSRect(

@@ -56,6 +56,8 @@ struct WindowChrome: NSViewRepresentable {
         window.titleVisibility = .hidden
         window.isMovableByWindowBackground = true
         window.title = "FlowLLM"
+        window.contentView?.wantsLayer = true
+        window.contentView?.layer?.backgroundColor = NSColor.clear.cgColor
         quiet(window.contentView)
     }
 

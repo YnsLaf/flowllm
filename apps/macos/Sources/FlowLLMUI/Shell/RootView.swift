@@ -14,6 +14,7 @@ public struct RootView: View {
         } detail: {
             detail
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color.clear)
                 .navigationTitle(model.section.title)
         }
         .navigationSplitViewStyle(.balanced)

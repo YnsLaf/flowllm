@@ -39,9 +39,11 @@ struct ModelLibraryView: View {
                         }
                     }
                 }
+                .scrollContentBackground(.hidden)
                 .frame(minHeight: 88, maxHeight: 220)
             }
             RegistryTable(rows: sortedRows, sortOrder: $sortOrder)
+                .scrollContentBackground(.hidden)
         }
         .navigationTitle("Models")
         .flowSubtitle("A download starts only after you confirm the size.")

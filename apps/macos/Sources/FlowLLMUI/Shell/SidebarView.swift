@@ -32,6 +32,7 @@ struct SidebarView: View {
             }
         }
         .listStyle(.sidebar)
+        .scrollContentBackground(.hidden)
         .symbolRenderingMode(.hierarchical)
         .searchable(text: $model.chatQuery, placement: .sidebar, prompt: "Search chats")
         .safeAreaInset(edge: .bottom, spacing: 0) {
