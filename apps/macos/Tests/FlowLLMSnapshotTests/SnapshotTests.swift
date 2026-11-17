@@ -19,6 +19,7 @@ final class SnapshotTests: XCTestCase {
         // A child xctest process owns the windows. Creating NSApplication in
         // this process and returning to XCTest ends in a segfault during teardown.
         guard ProcessInfo.processInfo.environment["FLOWLLM_SNAPSHOT"] == nil else { return }
+        Self.prepareDisplay()
         let root = URL(fileURLWithPath: ProcessInfo.processInfo.environment["SNAPSHOT_DIR"] ?? "build/snapshots", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         var written: [URL] = []
@@ -137,32 +138,45 @@ final class SnapshotTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: url.path), "\(name)-\(scheme) missing\n\(tail)")
     }
 
+    /// The app window is 1120×740 (`defaultSize` on the `WindowGroup`). The footer sits under it.
+    private static let windowSize = NSSize(width: 1120, height: 768)
+
     /// ImageRenderer draws `NSViewRepresentable` as a yellow "unsupported" tile, so materials never appear.
-    /// Behind-window vibrancy is composited by the window server. `cacheDisplay` reads the view backing and misses that blur.
-    /// The screen is hosted in a real window over a desktop picture and captured with `screencapture -l`.
+    /// Behind-window vibrancy is composited by the window server. `cacheDisplay` and `screencapture -l`
+    /// read the window's own buffer and miss that blur, so the shot is the on-screen rectangle: the glass
+    /// over the desktop picture.
     private static func capture<V: View>(_ view: V, scheme: ColorScheme, to url: URL) throws {
         let canvas = VStack(spacing: 0) {
-            view.frame(width: 1120, height: 700)
+            view.frame(width: windowSize.width, height: 740)
             Text("Layout fixture for review. Figures in this image are not measurements.")
                 .font(.system(size: 11))
                 .frame(maxWidth: .infinity, minHeight: 28, maxHeight: 28)
         }
-        .frame(width: 1120, height: 728)
+        .frame(width: windowSize.width, height: windowSize.height)
         .preferredColorScheme(scheme)
 
         // `NSApp` stays nil until the shared application exists. The test host
         // is xctest, which does not create one on its own.
         Self.note("application")
         let app = NSApplication.shared
-        app.setActivationPolicy(.accessory)
+        app.setActivationPolicy(.regular)
         RunLoop.current.run(until: Date().addingTimeInterval(0.05))
 
-        let screen = NSScreen.main?.frame ?? NSRect(x: 0, y: 0, width: 1600, height: 1000)
-        let backdrop = desktopWindow(covering: screen)
+        guard let screen = NSScreen.main else {
+            throw NSError(domain: "Snapshot", code: 4, userInfo: [NSLocalizedDescriptionKey: "no display"])
+        }
+        let visible = screen.visibleFrame
+        Self.note("screen \(NSStringFromRect(screen.frame)) visible \(NSStringFromRect(visible)) scale \(screen.backingScaleFactor)")
+        guard visible.width >= windowSize.width, visible.height >= windowSize.height else {
+            throw NSError(domain: "Snapshot", code: 5, userInfo: [
+                NSLocalizedDescriptionKey: "display \(NSStringFromRect(visible)) cannot hold \(windowSize.width)x\(windowSize.height)",
+            ])
+        }
+        let backdrop = desktopWindow(covering: screen.frame)
         backdrop.orderFrontRegardless()
 
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 1120, height: 728),
+            contentRect: NSRect(origin: .zero, size: windowSize),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
@@ -179,15 +193,14 @@ final class SnapshotTests: XCTestCase {
         window.appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
         let hosting = NSHostingView(rootView: canvas)
         hosting.sizingOptions = []
-        hosting.frame = NSRect(x: 0, y: 0, width: 1120, height: 728)
+        hosting.frame = NSRect(origin: .zero, size: windowSize)
         window.contentView = hosting
-        window.setContentSize(NSSize(width: 1120, height: 728))
-        if let visible = NSScreen.main?.visibleFrame {
-            window.setFrameOrigin(NSPoint(
-                x: visible.midX - window.frame.width / 2,
-                y: visible.midY - window.frame.height / 2
-            ))
-        }
+        window.setFrame(NSRect(
+            x: visible.midX - windowSize.width / 2,
+            y: visible.midY - windowSize.height / 2,
+            width: windowSize.width,
+            height: windowSize.height
+        ), display: true)
         window.makeKeyAndOrderFront(nil)
         window.orderFrontRegardless()
         app.activate()
@@ -202,17 +215,23 @@ final class SnapshotTests: XCTestCase {
         Self.note("window \(window.windowNumber) frame \(NSStringFromRect(window.frame))")
         guard window.windowNumber > 0 else {
             throw NSError(domain: "Snapshot", code: 1, userInfo: [
-                NSLocalizedDescriptionKey: "window is not on screen (screen \(NSStringFromRect(screen)))",
+                NSLocalizedDescriptionKey: "window is not on screen (screen \(NSStringFromRect(screen.frame)))",
             ])
         }
 
+        let scale = screen.backingScaleFactor
+        let frame = window.frame
+        let originX = (frame.minX - screen.frame.minX) * scale
+        let originY = (screen.frame.maxY - frame.maxY) * scale
+        let rect = "\(Int(originX.rounded())),\(Int(originY.rounded())),\(Int((frame.width * scale).rounded())),\(Int((frame.height * scale).rounded()))"
         let capture = Process()
         capture.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-        capture.arguments = ["-l", String(window.windowNumber), "-o", "-x", url.path]
+        // Region, not -l. A window capture omits the samples behind the glass.
+        capture.arguments = ["-R", rect, "-x", url.path]
         let stderr = Pipe()
         capture.standardError = stderr
         capture.standardOutput = Pipe()
-        Self.note("screencapture -l \(window.windowNumber)")
+        Self.note("screencapture -R \(rect) window \(window.windowNumber)")
         try capture.run()
         let deadline = Date().addingTimeInterval(20)
         while capture.isRunning && Date() < deadline {
@@ -235,6 +254,43 @@ final class SnapshotTests: XCTestCase {
                 NSLocalizedDescriptionKey: "screencapture failed (\(capture.terminationStatus)) window \(window.windowNumber): \(errorText)",
             ])
         }
+        let data = try Data(contentsOf: url)
+        guard let rep = NSBitmapImageRep(data: data) else {
+            throw NSError(domain: "Snapshot", code: 6, userInfo: [NSLocalizedDescriptionKey: "png is not an image"])
+        }
+        let expectedW = Int((frame.width * scale).rounded())
+        let expectedH = Int((frame.height * scale).rounded())
+        if abs(rep.pixelsWide - expectedW) > 4 || abs(rep.pixelsHigh - expectedH) > 4 {
+            throw NSError(domain: "Snapshot", code: 7, userInfo: [
+                NSLocalizedDescriptionKey: "captured \(rep.pixelsWide)x\(rep.pixelsHigh), expected \(expectedW)x\(expectedH)",
+            ])
+        }
+    }
+
+    /// Hosted runners boot on a display smaller than the app window, which clips the glass.
+    /// Pick a 1x mode that can hold 1120×768. The change lasts for this login session.
+    private static func prepareDisplay() {
+        let display = CGMainDisplayID()
+        let bounds = CGDisplayBounds(display)
+        FileHandle.standardError.write(Data("snapshot: display \(Int(bounds.width))x\(Int(bounds.height))\n".utf8))
+        guard bounds.width < windowSize.width + 80 || bounds.height < windowSize.height + 80 else { return }
+        let modes = CGDisplayCopyAllDisplayModes(display, nil) as? [CGDisplayMode] ?? []
+        let listed = modes.map { "\($0.width)x\($0.height)/\($0.pixelWidth)x\($0.pixelHeight)" }.joined(separator: ", ")
+        FileHandle.standardError.write(Data("snapshot: modes \(listed)\n".utf8))
+        let mode = modes.first { $0.width == 1920 && $0.height == 1080 && $0.pixelWidth == 1920 }
+            ?? modes.first { $0.width >= 1440 && $0.height >= 900 && $0.pixelWidth == $0.width }
+            ?? modes.max { ($0.width * $0.height) < ($1.width * $1.height) }
+        guard let mode else { return }
+        var config: CGDisplayConfigRef?
+        guard CGBeginDisplayConfiguration(&config) == .success, let config else { return }
+        guard CGConfigureDisplayWithDisplayMode(config, display, mode, nil) == .success else {
+            CGCancelDisplayConfiguration(config)
+            return
+        }
+        guard CGCompleteDisplayConfiguration(config, .forSession) == .success else { return }
+        Thread.sleep(forTimeInterval: 1.5)
+        let after = CGDisplayBounds(display)
+        FileHandle.standardError.write(Data("snapshot: display now \(Int(after.width))x\(Int(after.height)) mode \(mode.width)x\(mode.height)\n".utf8))
     }
 
     private static func note(_ message: String) {
