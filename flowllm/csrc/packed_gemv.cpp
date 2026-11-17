@@ -248,21 +248,60 @@ static bool has_avx512() {
 #endif
 
 #if defined(FLOW_NEON)
+// Eight bytes hold sixteen nibbles, low nibble first. The scalar tail
+// covers whatever is left, including a short last group.
+static inline float32x4_t neon_low_nibbles(uint8x8_t v) {
+    const uint16x8_t wide = vmovl_u8(v);
+    return vcvtq_f32_u32(vmovl_u16(vget_low_u16(wide)));
+}
+
+static inline float32x4_t neon_high_nibbles(uint8x8_t v) {
+    const uint16x8_t wide = vmovl_u8(v);
+    return vcvtq_f32_u32(vmovl_u16(vget_high_u16(wide)));
+}
+
+static inline void neon_nibbles16(float32x4_t& d0, float32x4_t& d1, float32x4_t& d2, float32x4_t& d3,
+                                  float32x4_t& s0, float32x4_t& s1, float32x4_t& s2, float32x4_t& s3,
+                                  const uint8_t* bytes, const float* x, bool signed_codes) {
+    const uint8x8_t raw = vld1_u8(bytes);
+    const uint8x8_t lo = vand_u8(raw, vdup_n_u8(0x0f));
+    const uint8x8_t hi = vand_u8(vshr_n_u8(raw, 4), vdup_n_u8(0x0f));
+    const uint8x8x2_t nib = vzip_u8(lo, hi);
+    float32x4_t n0 = neon_low_nibbles(nib.val[0]);
+    float32x4_t n1 = neon_high_nibbles(nib.val[0]);
+    float32x4_t n2 = neon_low_nibbles(nib.val[1]);
+    float32x4_t n3 = neon_high_nibbles(nib.val[1]);
+    if (signed_codes) {
+        const float32x4_t eight = vdupq_n_f32(8.f);
+        n0 = vsubq_f32(n0, eight);
+        n1 = vsubq_f32(n1, eight);
+        n2 = vsubq_f32(n2, eight);
+        n3 = vsubq_f32(n3, eight);
+    }
+    const float32x4_t x0 = vld1q_f32(x);
+    const float32x4_t x1 = vld1q_f32(x + 4);
+    const float32x4_t x2 = vld1q_f32(x + 8);
+    const float32x4_t x3 = vld1q_f32(x + 12);
+    d0 = vmlaq_f32(d0, n0, x0);
+    d1 = vmlaq_f32(d1, n1, x1);
+    d2 = vmlaq_f32(d2, n2, x2);
+    d3 = vmlaq_f32(d3, n3, x3);
+    s0 = vaddq_f32(s0, x0);
+    s1 = vaddq_f32(s1, x1);
+    s2 = vaddq_f32(s2, x2);
+    s3 = vaddq_f32(s3, x3);
+}
+
 static float dot_int4_neon(const float* x, const uint8_t* bytes, const float* scale,
                            const float* zero, int K, int group, int n_groups) {
     if (group <= 0) {
-        float32x4_t acc = vdupq_n_f32(0.f);
+        float32x4_t d0 = vdupq_n_f32(0.f), d1 = vdupq_n_f32(0.f), d2 = vdupq_n_f32(0.f), d3 = vdupq_n_f32(0.f);
+        float32x4_t s0 = vdupq_n_f32(0.f), s1 = vdupq_n_f32(0.f), s2 = vdupq_n_f32(0.f), s3 = vdupq_n_f32(0.f);
         int col = 0;
-        for (; col + 4 <= K; col += 4) {
-            float tmp[4];
-            for (int i = 0; i < 4; ++i) {
-                const unsigned v = bytes[(col + i) >> 1];
-                tmp[i] = ((col + i) & 1) ? static_cast<float>(v >> 4) - 8.f
-                                        : static_cast<float>(v & 15u) - 8.f;
-            }
-            acc = vmlaq_f32(acc, vld1q_f32(tmp), vld1q_f32(x + col));
+        for (; col + 16 <= K; col += 16) {
+            neon_nibbles16(d0, d1, d2, d3, s0, s1, s2, s3, bytes + (col >> 1), x + col, true);
         }
-        float sum = vaddvq_f32(acc);
+        float sum = vaddvq_f32(vaddq_f32(vaddq_f32(d0, d1), vaddq_f32(d2, d3)));
         for (; col < K; ++col) {
             const unsigned v = bytes[col >> 1];
             const float code = (col & 1) ? static_cast<float>(v >> 4) - 8.f
@@ -276,22 +315,14 @@ static float dot_int4_neon(const float* x, const uint8_t* bytes, const float* sc
         const int begin = g * group;
         int end = begin + group;
         if (end > K) end = K;
-        float32x4_t dot = vdupq_n_f32(0.f);
-        float32x4_t sumv = vdupq_n_f32(0.f);
+        float32x4_t d0 = vdupq_n_f32(0.f), d1 = vdupq_n_f32(0.f), d2 = vdupq_n_f32(0.f), d3 = vdupq_n_f32(0.f);
+        float32x4_t s0 = vdupq_n_f32(0.f), s1 = vdupq_n_f32(0.f), s2 = vdupq_n_f32(0.f), s3 = vdupq_n_f32(0.f);
         int col = begin;
-        for (; col + 4 <= end; col += 4) {
-            float tmp[4];
-            for (int i = 0; i < 4; ++i) {
-                const unsigned v = bytes[(col + i) >> 1];
-                tmp[i] = ((col + i) & 1) ? static_cast<float>(v >> 4) : static_cast<float>(v & 15u);
-            }
-            float32x4_t w = vld1q_f32(tmp);
-            float32x4_t xv = vld1q_f32(x + col);
-            dot = vmlaq_f32(dot, w, xv);
-            sumv = vaddq_f32(sumv, xv);
+        for (; col + 16 <= end; col += 16) {
+            neon_nibbles16(d0, d1, d2, d3, s0, s1, s2, s3, bytes + (col >> 1), x + col, false);
         }
-        float d = vaddvq_f32(dot);
-        float s = vaddvq_f32(sumv);
+        float d = vaddvq_f32(vaddq_f32(vaddq_f32(d0, d1), vaddq_f32(d2, d3)));
+        float s = vaddvq_f32(vaddq_f32(vaddq_f32(s0, s1), vaddq_f32(s2, s3)));
         for (; col < end; ++col) {
             const unsigned v = bytes[col >> 1];
             const float code = (col & 1) ? static_cast<float>(v >> 4) : static_cast<float>(v & 15u);
@@ -304,13 +335,21 @@ static float dot_int4_neon(const float* x, const uint8_t* bytes, const float* sc
 }
 
 static float dot_int8_neon(const float* x, const int8_t* w, int K) {
-    float32x4_t acc = vdupq_n_f32(0.f);
+    float32x4_t a0 = vdupq_n_f32(0.f);
+    float32x4_t a1 = vdupq_n_f32(0.f);
+    float32x4_t a2 = vdupq_n_f32(0.f);
+    float32x4_t a3 = vdupq_n_f32(0.f);
     int col = 0;
-    for (; col + 4 <= K; col += 4) {
-        int32x4_t iv = {w[col], w[col + 1], w[col + 2], w[col + 3]};
-        acc = vmlaq_f32(acc, vcvtq_f32_s32(iv), vld1q_f32(x + col));
+    for (; col + 16 <= K; col += 16) {
+        const int8x16_t b = vld1q_s8(w + col);
+        const int16x8_t lo = vmovl_s8(vget_low_s8(b));
+        const int16x8_t hi = vmovl_s8(vget_high_s8(b));
+        a0 = vmlaq_f32(a0, vcvtq_f32_s32(vmovl_s16(vget_low_s16(lo))), vld1q_f32(x + col));
+        a1 = vmlaq_f32(a1, vcvtq_f32_s32(vmovl_s16(vget_high_s16(lo))), vld1q_f32(x + col + 4));
+        a2 = vmlaq_f32(a2, vcvtq_f32_s32(vmovl_s16(vget_low_s16(hi))), vld1q_f32(x + col + 8));
+        a3 = vmlaq_f32(a3, vcvtq_f32_s32(vmovl_s16(vget_high_s16(hi))), vld1q_f32(x + col + 12));
     }
-    float sum = vaddvq_f32(acc);
+    float sum = vaddvq_f32(vaddq_f32(vaddq_f32(a0, a1), vaddq_f32(a2, a3)));
     for (; col < K; ++col) sum += static_cast<float>(w[col]) * x[col];
     return sum;
 }

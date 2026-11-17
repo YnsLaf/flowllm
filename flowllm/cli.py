@@ -217,6 +217,11 @@ def build_parser() -> _Parser:
     selftest.add_argument("--tokens", type=int, default=16)
     selftest.add_argument("--dest", default=str(Path.home() / "flowllm-results"), help="directory for the zip")
     selftest.add_argument("--no-wait", action="store_true", help="--big moe: start without freeing memory first")
+    selftest.add_argument(
+        "--decode",
+        action="store_true",
+        help="on a Mac, time 0.5B int8 and int4 decode and print pass or fail",
+    )
     selftest.set_defaults(func=cmd_selftest)
 
 
@@ -596,13 +601,18 @@ def cmd_selftest(args) -> int:
         quick=args.quick,
         big=args.big,
         airllm=args.airllm,
-        compare=True if args.compare else False if args.no_compare else None,
+        compare=False if args.decode else True if args.compare else False if args.no_compare else None,
         repeats=max(1, args.repeats),
         tokens=max(1, args.tokens),
         dest=Path(args.dest),
         banner=not args.no_banner,
         wait_for_memory=not args.no_wait,
+        decode=args.decode,
     )
+    if args.decode:
+        if report.get("b4_status") == "skip":
+            return 0
+        return 0 if report.get("b4_pass") else 1
     return 0 if report.get("zip") else 1
 
 
@@ -680,12 +690,15 @@ def cmd_image(args) -> int:
 def cmd_pull(args) -> int:
     from huggingface_hub import hf_hub_download, snapshot_download
 
+    from .download import download_progress
+
     out = console()
     out.print(f"[{ACCENT}]pull[/]  {args.repo}" + (f"  {args.file}" if args.file else ""))
-    if args.file:
-        path = hf_hub_download(args.repo, args.file)
-    else:
-        path = snapshot_download(args.repo)
+    with download_progress(out):
+        if args.file:
+            path = hf_hub_download(args.repo, args.file)
+        else:
+            path = snapshot_download(args.repo)
     out.print(f"[{ACCENT}]done[/]  {path}")
     return 0
 
