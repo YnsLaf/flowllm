@@ -41,6 +41,7 @@ struct JobsView: View {
                     }
                 }
                 .scrollContentBackground(.hidden)
+                .frame(height: min(560, CGFloat(sorted.count) * 48 + 36), alignment: .top)
             }
         }
         .navigationTitle("Downloads")

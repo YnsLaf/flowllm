@@ -14,6 +14,7 @@ public struct SettingsView: View {
             about.tabItem { Label("About", systemImage: "info.circle") }
         }
         .frame(minWidth: 640, minHeight: 460)
+        .frost()
         .flowWindow()
         .onChange(of: model.settings) { _, _ in
             model.saveSettings()

@@ -5,7 +5,9 @@ The app should look like a system app on macOS 26 and later: Liquid Glass, stand
 ## Translucency
 
 - The window is not opaque. `isOpaque = false`, `backgroundColor = .clear`, a transparent title bar, and a hidden toolbar background.
-- The desktop shows through the sidebar and the content. On macOS 26 the sidebar is the system floating glass sidebar; do not replace it with another material. The detail column samples the desktop with behind-window vibrancy. Primary buttons are `.buttonStyle(.glassProminent)`, `.controlSize(.large)`, and the system accent.
+- The desktop shows through as frost, not as a sharp picture. The detail column is `NSVisualEffectView` material `.underWindowBackground` with `.behindWindow` blending. The sidebar is the system sidebar; nothing is painted behind that list. The window is non-opaque, with a hidden toolbar background. On macOS 26 the window also uses `.containerBackground(.regularMaterial, for: .window)`.
+- Chips and secondary buttons use `.buttonStyle(.glass)`. Primary buttons use `.buttonStyle(.glassProminent)`, `.controlSize(.large)`, and `.tint(.accentColor)`.
+- Tables use the system row backgrounds over the material. They are only as tall as their rows, so empty stripes are not drawn.
 - `.containerBackground(.thinMaterial, for: .window)` where that placement exists.
 - No hardcoded opaque fills: no `Color(white:)`, no `Color.black.opacity`, no custom grey card backgrounds. Reduce Transparency may use the system window background color.
 - Do not draw a second material on top of the sidebar. `List` with `.sidebar` supplies it.

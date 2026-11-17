@@ -237,7 +237,6 @@ final class SnapshotTests: XCTestCase {
             RunLoop.current.run(until: Date().addingTimeInterval(0.05))
             hosting.layoutSubtreeIfNeeded()
             window.displayIfNeeded()
-            WindowChrome.revealDesktop(in: hosting, sidebarMaxX: 260)
         }
         Self.note("window \(window.windowNumber) frame \(NSStringFromRect(window.frame))")
         guard window.windowNumber > 0 else {
@@ -398,6 +397,14 @@ final class SnapshotTests: XCTestCase {
             right: (Int(Double(width) * 0.62), Int(Double(width) * 0.90), top, bottom)
         )
         XCTAssertGreaterThan(content, 0.035, "\(name) content is a flat color (delta \(content))")
+        let edges = edgeEnergy(
+            rep,
+            x0: Int(Double(width) * 0.34),
+            x1: Int(Double(width) * 0.90),
+            y0: top,
+            y1: bottom
+        )
+        XCTAssertLessThan(edges, 0.16, "\(name) content shows a sharp wallpaper (edge \(edges))")
         if !name.hasPrefix("palette") {
             let side = max(24, Int(Double(width) * 0.16))
             let sidebar = colorDelta(
@@ -407,6 +414,43 @@ final class SnapshotTests: XCTestCase {
             )
             XCTAssertGreaterThan(sidebar, 0.025, "\(name) sidebar is a flat color (delta \(sidebar))")
         }
+    }
+
+    /// Mean difference between a pixel and the one a few steps to its right.
+    /// A hard ellipse edge is large. Frosted glass knocks that down. Text is skipped.
+    private static func edgeEnergy(_ rep: NSBitmapImageRep, x0: Int, x1: Int, y0: Int, y1: Int) -> Double {
+        var sum = 0.0
+        var count = 0.0
+        var y = max(0, y0)
+        let yLimit = min(rep.pixelsHigh - 1, y1)
+        let xLimit = min(rep.pixelsWide - 4, x1)
+        while y < yLimit {
+            var x = max(0, x0)
+            while x < xLimit {
+                if let here = pixel(rep, x, y), let next = pixel(rep, x + 3, y), !ink(here), !ink(next) {
+                    sum += abs(here.0 - next.0) + abs(here.1 - next.1) + abs(here.2 - next.2)
+                    count += 1
+                }
+                x += 6
+            }
+            y += 6
+        }
+        return count == 0 ? 0 : sum / count
+    }
+
+    private static func pixel(_ rep: NSBitmapImageRep, _ x: Int, _ y: Int) -> (Double, Double, Double)? {
+        guard let color = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { return nil }
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        color.getRed(&r, green: &g, blue: &b, alpha: &a)
+        return (Double(r), Double(g), Double(b))
+    }
+
+    private static func ink(_ sample: (Double, Double, Double)) -> Bool {
+        let hi = max(sample.0, sample.1, sample.2)
+        let lo = min(sample.0, sample.1, sample.2)
+        if hi < 0.16 { return true }
+        if lo > 0.84 && hi - lo < 0.08 { return true }
+        return false
     }
 
     private static func colorDelta(_ rep: NSBitmapImageRep, left: (Int, Int, Int, Int), right: (Int, Int, Int, Int)) -> Double {

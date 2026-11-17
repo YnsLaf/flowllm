@@ -44,6 +44,7 @@ struct ModelLibraryView: View {
             }
             RegistryTable(rows: sortedRows, sortOrder: $sortOrder)
                 .scrollContentBackground(.hidden)
+                .frame(height: min(560, CGFloat(sortedRows.count) * 52 + 36))
         }
         .navigationTitle("Models")
         .flowSubtitle("A download starts only after you confirm the size.")
@@ -146,6 +147,7 @@ struct RegistryTable: View {
                 Button(row.model.needsDownload ? "Download" : "On this Mac") {
                     Task { await model.presentDownload(row.model) }
                 }
+                .primaryAction()
                 .disabled(!row.model.needsDownload)
             }
         }

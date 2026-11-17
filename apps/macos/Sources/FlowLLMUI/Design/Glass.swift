@@ -2,15 +2,33 @@ import SwiftUI
 
 extension View {
     /// Clear window, behind-window vibrancy, and Liquid Glass where the OS has it.
-    /// macOS 26 draws the floating glass sidebar itself. A full-window
-    /// material here replaces that glass with a flat well, so it is not added.
+    /// The window stays non-opaque so materials can sample the desktop.
+    /// The sidebar is the system's own; this does not paint behind that list.
     @ViewBuilder
     func flowWindow() -> some View {
-        if #available(macOS 15, *) {
+        if #available(macOS 26, *) {
+            self.containerBackground(.regularMaterial, for: .window)
+                .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
+                .background(WindowChrome())
+        } else if #available(macOS 15, *) {
             self.toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
                 .background(WindowChrome())
         } else {
             self.background(WindowChrome())
+        }
+    }
+
+    /// Blurs the desktop behind the detail column. Not used on the sidebar.
+    func frost() -> some View {
+        self.background(WindowBackground())
+    }
+
+    @ViewBuilder
+    func glassButton() -> some View {
+        if #available(macOS 26, *) {
+            self.buttonStyle(.glass)
+        } else {
+            self.buttonStyle(.bordered)
         }
     }
 

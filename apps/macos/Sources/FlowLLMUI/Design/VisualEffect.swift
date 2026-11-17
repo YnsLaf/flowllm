@@ -56,45 +56,6 @@ struct WindowChrome: NSViewRepresentable {
         window.titleVisibility = .hidden
         window.isMovableByWindowBackground = true
         window.title = "FlowLLM"
-        if let content = window.contentView {
-            content.wantsLayer = true
-            content.layer?.isOpaque = false
-            content.layer?.backgroundColor = NSColor.clear.cgColor
-            revealDesktop(in: content, sidebarMaxX: 260)
-        }
-    }
-
-    /// The detail column paints `windowBackgroundColor`, which is why the
-    /// panes looked solid. The sidebar's own glass is left alone.
-    static func revealDesktop(in view: NSView, sidebarMaxX: CGFloat) {
-        let frame = view.convert(view.bounds, to: nil)
-        let sidebar = frame.width > 40 && frame.maxX <= sidebarMaxX && frame.minX < 40
-        if !sidebar {
-            if let effect = view as? NSVisualEffectView {
-                effect.material = .underWindowBackground
-                effect.blendingMode = .behindWindow
-                effect.state = .active
-            } else if let box = view as? NSBox {
-                box.fillColor = .clear
-                box.borderWidth = 0
-            } else {
-                let name = NSStringFromClass(type(of: view))
-                if name.contains("Split") || name.contains("Background") || name.contains("Effect") || view.layer?.backgroundColor != nil {
-                    view.wantsLayer = true
-                    view.layer?.isOpaque = false
-                    view.layer?.backgroundColor = NSColor.clear.cgColor
-                }
-            }
-            if let scroll = view as? NSScrollView {
-                scroll.drawsBackground = false
-            }
-            if let clip = view as? NSClipView {
-                clip.drawsBackground = false
-            }
-        }
-        for child in view.subviews {
-            revealDesktop(in: child, sidebarMaxX: sidebarMaxX)
-        }
     }
 }
 

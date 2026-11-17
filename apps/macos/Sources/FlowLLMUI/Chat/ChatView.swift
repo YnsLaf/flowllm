@@ -85,7 +85,7 @@ struct ChatView: View {
                             model.draft = item.prompt
                             focus.wrappedValue = .composer
                         }
-                        .modifier(GlassChip())
+                        .glassButton()
                     }
                 }
             }

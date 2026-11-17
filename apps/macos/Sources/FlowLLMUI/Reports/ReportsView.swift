@@ -15,6 +15,7 @@ struct ReportsView: View {
             }
         }
         .scrollContentBackground(.hidden)
+        .frame(maxHeight: .infinity, alignment: .top)
         .navigationTitle("Reports")
         .flowSubtitle("Charts use only a numeric series stored in the file.")
         .inspector(isPresented: showingDetail) {
