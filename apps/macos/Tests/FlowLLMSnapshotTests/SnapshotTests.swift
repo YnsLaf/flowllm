@@ -212,7 +212,7 @@ final class SnapshotTests: XCTestCase {
             for x in stride(from: 0, to: width, by: 2) {
                 guard let color = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
                 var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
-                guard color.getRed(&r, green: &g, blue: &b, alpha: &a) else { continue }
+                color.getRed(&r, green: &g, blue: &b, alpha: &a)
                 total += 1
                 if r > 0.90 && g > 0.70 && b < 0.25 {
                     yellow += 1
