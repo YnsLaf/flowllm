@@ -6,6 +6,7 @@ The checkpoint is built on disk. Nothing is downloaded.
 import hashlib
 import json
 import shutil
+import sys
 from pathlib import Path
 
 import pytest
@@ -140,6 +141,34 @@ def test_streamed_int8_matches_the_in_memory_prepare(tmp_path):
         reference.close()
         candidate.close()
     assert actual.sequences == expected.sequences
+
+
+def test_single_file_prepare_still_loads_the_model(tmp_path, monkeypatch):
+    source = tmp_path / "hf"
+    save_tiny_qwen(source)
+
+    def explode(*args, **kwargs):
+        raise AssertionError("streamed a single file")
+
+    monkeypatch.setattr(sys.modules["flowllm.prepare_layers"], "prepare_layers", explode)
+    prepare(str(source), tmp_path / "out", storage_dtype=torch.float32)
+    assert (tmp_path / "out" / "flowllm.json").is_file()
+
+
+def test_sharded_prepare_does_not_load_the_model(tmp_path, monkeypatch):
+    source = tmp_path / "hf"
+    save_tiny_qwen(source, layers=2)
+    _shard_model(source)
+
+    def explode(*args, **kwargs):
+        raise AssertionError("loaded the whole model")
+
+    monkeypatch.setattr(sys.modules["flowllm.prepare"], "load_causal_lm", explode)
+    manifest = prepare(str(source), tmp_path / "out", quant="int8", storage_dtype=torch.float32)
+    assert manifest.quant == "int8"
+    assert manifest.num_hidden_layers == 2
+    assert (tmp_path / "out" / "config.json").is_file()
+    assert (tmp_path / "out" / "tokenizer.json").is_file() or (tmp_path / "out" / "tokenizer_config.json").is_file()
 
 
 def test_int4_is_grouped_and_attention_stays_int8(tmp_path):
