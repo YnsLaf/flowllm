@@ -189,8 +189,13 @@ class FlowApp(App):
 
     def _tick(self) -> None:
         # The letters only; the tagline would crowd the top.
+        # The interval can fire once the screen is already gone (a test
+        # ending, or the app exiting). Textual reports that as a crash.
+        banner = self.query("#banner")
+        if not banner:
+            return
         logo = banner_at(time.monotonic() - self.started).renderables[:LOGO_ROWS]
-        self.query_one("#banner", Static).update(Group(*logo))
+        banner.first(Static).update(Group(*logo))
         if self.busy:
             self.draw_bar()
 
