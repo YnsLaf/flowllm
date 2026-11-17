@@ -2,7 +2,7 @@ import SwiftUI
 
 struct ModelLibraryView: View {
     @Environment(AppModel.self) private var model
-    @State private var sortOrder = [KeyPathComparator(\RegistryModel.name)]
+    @State private var sortOrder = [KeyPathComparator(\RegistryRow.name)]
 
     var body: some View {
         @Bindable var model = model
@@ -41,28 +41,7 @@ struct ModelLibraryView: View {
                 }
                 .frame(minHeight: 88, maxHeight: 220)
             }
-            Table(sortedRegistry, sortOrder: $sortOrder) {
-                TableColumn("Name", value: \.name) { item in
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(item.name)
-                        Text(item.repoID)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                TableColumn("Quant", value: \.quant) { item in
-                    Text(item.quant ?? "")
-                }
-                TableColumn("Size", value: \.downloadSize) { item in
-                    Text(Known.text(item.sizeText) ?? "")
-                }
-                TableColumn("Fit") { item in
-                    FitLabel(residence: model.residence(for: item))
-                }
-                TableColumn("") { item in
-                    downloadButton(item, prominent: false)
-                }
-            }
+            RegistryTable(rows: sortedRows, sortOrder: $sortOrder)
         }
         .navigationTitle("Models")
         .flowSubtitle("A download starts only after you confirm the size.")
@@ -74,8 +53,18 @@ struct ModelLibraryView: View {
         model.catalog.registry.filter { model.residence(for: $0) == .resident }
     }
 
-    private var sortedRegistry: [RegistryModel] {
-        model.catalog.registry.sorted(using: sortOrder)
+    private var sortedRows: [RegistryRow] {
+        model.catalog.registry.map { item in
+            RegistryRow(
+                id: item.repoID,
+                name: item.name,
+                repoID: item.repoID,
+                quant: item.quant ?? "",
+                size: Known.text(item.sizeText) ?? "",
+                model: item
+            )
+        }
+        .sorted(using: sortOrder)
     }
 
     private func lookupRow(_ item: RegistryModel) -> some View {
@@ -114,6 +103,49 @@ struct ModelLibraryView: View {
         } else {
             Button(title) { Task { await model.presentDownload(item) } }
                 .disabled(busy || !item.needsDownload)
+        }
+    }
+}
+
+struct RegistryRow: Identifiable {
+    var id: String
+    var name: String
+    var repoID: String
+    var quant: String
+    var size: String
+    var model: RegistryModel
+}
+
+struct RegistryTable: View {
+    var rows: [RegistryRow]
+    @Binding var sortOrder: [KeyPathComparator<RegistryRow>]
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        Table(rows, sortOrder: $sortOrder) {
+            TableColumn("Name", value: \.name) { row in
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(row.name)
+                    Text(row.repoID)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            TableColumn("Quant", value: \.quant) { row in
+                Text(row.quant)
+            }
+            TableColumn("Size", value: \.size) { row in
+                Text(row.size)
+            }
+            TableColumn("Fit") { row in
+                FitLabel(residence: model.residence(for: row.model))
+            }
+            TableColumn("Download") { row in
+                Button(row.model.needsDownload ? "Download" : "On this Mac") {
+                    Task { await model.presentDownload(row.model) }
+                }
+                .disabled(!row.model.needsDownload)
+            }
         }
     }
 }
