@@ -108,7 +108,6 @@ struct ChatView: View {
     }
 
     @ViewBuilder
-    @ViewBuilder
     private var modelPicker: some View {
         if model.catalog.local.isEmpty {
             AccentButton(title: "Choose a model", systemImage: "cpu") {
