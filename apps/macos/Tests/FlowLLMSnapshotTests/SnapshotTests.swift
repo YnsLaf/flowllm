@@ -87,7 +87,12 @@ final class SnapshotTests: XCTestCase {
         .frame(width: 1120, height: 728)
         .preferredColorScheme(scheme)
 
-        NSApp.setActivationPolicy(.regular)
+        // `NSApp` stays nil until the shared application exists. The test host
+        // is xctest, which does not create one on its own.
+        let app = NSApplication.shared
+        app.setActivationPolicy(.regular)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+
         let screen = NSScreen.main?.frame ?? NSRect(x: 0, y: 0, width: 1600, height: 1000)
         let backdrop = desktopWindow(covering: screen)
         backdrop.orderFrontRegardless()
@@ -98,6 +103,7 @@ final class SnapshotTests: XCTestCase {
             backing: .buffered,
             defer: false
         )
+        window.isReleasedWhenClosed = false
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
         window.titlebarSeparatorStyle = .none
@@ -105,8 +111,10 @@ final class SnapshotTests: XCTestCase {
         window.backgroundColor = .clear
         window.hasShadow = false
         window.level = .floating
+        window.sharingType = .readOnly
         window.appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
         let hosting = NSHostingView(rootView: canvas)
+        hosting.sizingOptions = []
         hosting.frame = NSRect(x: 0, y: 0, width: 1120, height: 728)
         window.contentView = hosting
         window.setContentSize(NSSize(width: 1120, height: 728))
@@ -116,15 +124,21 @@ final class SnapshotTests: XCTestCase {
                 y: visible.midY - window.frame.height / 2
             ))
         }
+        window.makeKeyAndOrderFront(nil)
         window.orderFrontRegardless()
-        NSApp.activate()
+        app.activate()
         hosting.layoutSubtreeIfNeeded()
-        window.displayIfNeeded()
+        window.display()
         // One beat so the window server samples the desktop behind the glass.
-        for _ in 0..<8 {
+        for _ in 0..<10 {
             RunLoop.current.run(until: Date().addingTimeInterval(0.05))
             hosting.layoutSubtreeIfNeeded()
             window.displayIfNeeded()
+        }
+        guard window.windowNumber > 0 else {
+            throw NSError(domain: "Snapshot", code: 1, userInfo: [
+                NSLocalizedDescriptionKey: "window is not on screen (screen \(NSStringFromRect(screen)))",
+            ])
         }
 
         let capture = Process()
@@ -134,7 +148,16 @@ final class SnapshotTests: XCTestCase {
         capture.standardError = stderr
         capture.standardOutput = Pipe()
         try capture.run()
-        capture.waitUntilExit()
+        let deadline = Date().addingTimeInterval(20)
+        while capture.isRunning && Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        }
+        if capture.isRunning {
+            capture.terminate()
+            throw NSError(domain: "Snapshot", code: 2, userInfo: [
+                NSLocalizedDescriptionKey: "screencapture timed out for window \(window.windowNumber)",
+            ])
+        }
         let errorText = String(data: stderr.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
         window.orderOut(nil)
         window.close()
@@ -142,7 +165,7 @@ final class SnapshotTests: XCTestCase {
         backdrop.close()
         if capture.terminationStatus != 0 || !FileManager.default.fileExists(atPath: url.path) {
             throw NSError(domain: "Snapshot", code: Int(capture.terminationStatus), userInfo: [
-                NSLocalizedDescriptionKey: "screencapture failed (\(capture.terminationStatus)): \(errorText)",
+                NSLocalizedDescriptionKey: "screencapture failed (\(capture.terminationStatus)) window \(window.windowNumber): \(errorText)",
             ])
         }
     }
