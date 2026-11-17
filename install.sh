@@ -1,9 +1,9 @@
 #!/bin/sh
 # FlowLLM installer for macOS and Linux.
 #
-# Finds Python 3.10+, creates a private virtualenv (so an old system pip is
-# never asked to do an editable install), upgrades pip inside that env, and
-# links `flowllm` onto ~/.local/bin.
+# Uses pipx when it is available. Otherwise it finds Python 3.10+, creates a
+# private virtualenv (so an old system pip is never asked to do an editable
+# install), upgrades pip inside that env, and links `flowllm` onto ~/.local/bin.
 #
 #   curl -fsSL https://raw.githubusercontent.com/YnsLaf/flowllm/main/install.sh | sh
 #
@@ -16,6 +16,16 @@ BIN_DIR="${HOME}/.local/bin"
 
 say() { printf '\033[1;36m==>\033[0m %s\n' "$1"; }
 fail() { printf '\033[1;31mError:\033[0m %s\n' "$1" >&2; exit 1; }
+
+# A checkout next to this script is installed in place. curl | sh has no checkout.
+SOURCE="$REPO"
+if [ -n "${0:-}" ] && [ -f "$0" ]; then
+    SCRIPT_DIR=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
+    if [ -f "$SCRIPT_DIR/pyproject.toml" ]; then
+        SOURCE="$SCRIPT_DIR"
+        say "Installing the checkout at $SOURCE"
+    fi
+fi
 
 python_ok() {
     "$1" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)' >/dev/null 2>&1
@@ -32,6 +42,16 @@ pick_python() {
 }
 
 say "Installing FlowLLM"
+
+# The repository is private before launch, so GitHub access is required for
+# the git URL until Younes makes it public.
+if command -v pipx >/dev/null 2>&1 && [ "$SOURCE" = "$REPO" ]; then
+    say "Using pipx"
+    pipx install "$REPO"
+    say "Done. Start it with: flowllm"
+    flowllm --version
+    exit 0
+fi
 
 if ! PY="$(pick_python)"; then
     current=""
@@ -64,16 +84,6 @@ EOF
     exit 1
 fi
 say "Using $PY ($("$PY" --version 2>&1))"
-
-# A checkout next to this script is installed in place. curl | sh has no checkout.
-SOURCE="$REPO"
-if [ -n "${0:-}" ] && [ -f "$0" ]; then
-    SCRIPT_DIR=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
-    if [ -f "$SCRIPT_DIR/pyproject.toml" ]; then
-        SOURCE="$SCRIPT_DIR"
-        say "Installing the checkout at $SOURCE"
-    fi
-fi
 
 say "Creating $VENV"
 "$PY" -m venv "$VENV"

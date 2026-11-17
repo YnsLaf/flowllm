@@ -4,6 +4,7 @@ __pycache__/
 *.egg-info/
 build/
 dist/
+.DS_Store
 
 # local virtual environment and tool caches
 .venv/

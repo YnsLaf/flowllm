@@ -13,6 +13,6 @@
 
 ## Post-MVP ideas
 
-- Torch-free core for MLX-only Mac users, which requires changes in engine-owned modules.
+- Torch-free core for MLX-only Mac users. The current CLI and hardware code import torch for the native engine, so this needs coordinated changes in engine-owned modules.
 - Homebrew tap.
 - An OpenAI-compatible `flowllm serve` API.
