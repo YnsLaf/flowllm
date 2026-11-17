@@ -50,10 +50,9 @@ def _sync(device: torch.device | None) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    import warnings
+    from .download import quiet_libraries
 
-    warnings.filterwarnings("ignore", message=".*generation flags are not valid.*")
-    os.environ.setdefault("TRANSFORMERS_VERBOSITY", "error")
+    quiet_libraries()
     parser = argparse.ArgumentParser()
     parser.add_argument("--backend", required=True, choices=("transformers", "flowllm", "airllm", "llamacpp"))
     parser.add_argument("--model", required=True)
@@ -128,6 +127,11 @@ def run_flowllm(args) -> dict:
     engine.generate(prompt=args.prompt, max_new_tokens=max(4, min(8, args.tokens)), temperature=0.0)
     generated = engine.generate(prompt=args.prompt, max_new_tokens=args.tokens, temperature=0.0)
     mps_allocated = _mps_allocated(engine.device)
+    modes: dict[str, int] = {}
+    gate = getattr(engine, "gate", None)
+    if gate is not None:
+        for mode in gate.cache.values():
+            modes[str(mode)] = modes.get(str(mode), 0) + 1
     engine.close()
     return {
         "tokens_per_second": generated.tokens_per_second,
@@ -155,6 +159,7 @@ def run_flowllm(args) -> dict:
         "ram_free_bytes": int(getattr(engine, "ram_free_at_plan", 0)),
         "reclaimable_bytes": int(getattr(engine, "reclaimable_bytes", 0)),
         "mps_allocated_bytes": mps_allocated,
+        "gemv_modes": modes,
         "profile_per_token": {
             key: float(value) / max(generated.new_tokens, 1)
             for key, value in engine.stats.profile_s.items()

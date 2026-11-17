@@ -64,6 +64,35 @@ def test_a_fast_correct_shader_stays():
     assert used == 0
 
 
+def test_a_tie_expands_a_small_resident_matrix():
+    # Inside the noise of one MPS timing. Expanding is the steady choice.
+    mode, _used = decide(True, 0.97, 1.0, 4864, 896, 2, 0, True)
+    assert mode == "expand"
+
+
+def test_a_clearly_faster_shader_is_kept_on_a_small_matrix():
+    mode, used = decide(True, 0.5, 1.0, 4864, 896, 2, 0, True)
+    assert mode == "shader"
+    assert used == 0
+
+
+def test_launch_covers_one_simdgroup_per_row():
+    from flowllm.mps_gemv import launch_threads
+
+    threads = launch_threads(151936)
+    assert threads >= 151936 * 32
+    assert threads % 256 == 0
+    assert launch_threads(1) == 256
+
+
+def test_metal_shader_coalesces_a_row_across_a_simdgroup():
+    from flowllm.mps_gemv import shader_source
+
+    source = shader_source()
+    assert "simd_sum" in source
+    assert "gid >> 5" in source
+
+
 def test_a_correct_shader_is_kept_when_expanding_would_not_fit():
     mode, _used = decide(True, 0.05, 0.01, 18944, 3584, 2, 0, True)
     assert mode == "shader"
@@ -136,6 +165,9 @@ def test_download_bar_stays_hidden_until_a_download(monkeypatch):
     assert bar.dl is None
     bar.memory("swap 0 B  free 7.0 GB")
     assert bar.dl is None
+    bar.download("weights", 0, None)
+    assert bar.dl is None
+    assert bar.download_active is False
     bar.download("weights", 10, 100)
     assert bar.download_active is True
     bar.idle()

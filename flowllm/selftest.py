@@ -246,6 +246,107 @@ def disk_report(path: Path, quick: bool) -> dict:
     }
 
 
+# Last recorded 0.5B int8/int4 on the M5 (mac-20261110-204452) was about
+# 60 and 53 tok/s with a spread of 14 to 23. The bar is the rate fp16 was
+# already near, and a spread that is no longer that coin flip.
+DECODE_MIN_TPS = 70.0
+DECODE_MAX_STD = 8.0
+DECODE_INT8_MIN_AGREEMENT = 0.9
+DECODE_INT4_MIN_COSINE = 0.90
+
+
+def _mps_available() -> bool:
+    return bool(getattr(torch.backends, "mps", None) and torch.backends.mps.is_available())
+
+
+def score_decode(steps: list[dict]) -> dict:
+    """Pass or fail for 0.5B int8 and int4. Uses only numbers in ``steps``."""
+    rows = {}
+    passed = True
+    for quant in ("int8", "int4"):
+        bench_step = _step_named(steps, f"bench 0.5b-{quant}")
+        quality = _step_named(steps, f"quality 0.5b-{quant}")
+        bench = bench_step.get("bench") if isinstance(bench_step.get("bench"), dict) else {}
+        if bench_step.get("status") not in (None, "ok"):
+            bench = {}
+        rate = bench.get("tokens_per_second")
+        std = bench.get("tokens_per_second_std")
+        agreement = quality.get("agreement")
+        cosine = quality.get("cosine")
+        reasons = []
+        if not isinstance(rate, (int, float)):
+            reasons.append("no tok/s")
+        elif float(rate) < DECODE_MIN_TPS:
+            reasons.append(f"{float(rate):.1f} tok/s is under {DECODE_MIN_TPS:.0f}")
+        if not isinstance(std, (int, float)):
+            reasons.append("no spread")
+        elif float(std) > DECODE_MAX_STD:
+            reasons.append(f"spread {float(std):.1f} is over {DECODE_MAX_STD:.0f}")
+        if quant == "int8":
+            if not isinstance(agreement, (int, float)) or float(agreement) < DECODE_INT8_MIN_AGREEMENT:
+                reasons.append(f"agreement with fp16 is under {DECODE_INT8_MIN_AGREEMENT:.1f}")
+        elif not isinstance(cosine, (int, float)) or float(cosine) < DECODE_INT4_MIN_COSINE:
+            reasons.append(f"cosine vs fp16 is under {DECODE_INT4_MIN_COSINE:.2f}")
+        row_pass = not reasons
+        passed = passed and row_pass
+        rows[quant] = {
+            "pass": row_pass,
+            "tokens_per_second": rate if isinstance(rate, (int, float)) else None,
+            "tokens_per_second_std": std if isinstance(std, (int, float)) else None,
+            "agreement": agreement if isinstance(agreement, (int, float)) else None,
+            "cosine": cosine if isinstance(cosine, (int, float)) else None,
+            "reasons": reasons,
+        }
+    return {"pass": passed, "rows": rows}
+
+
+def decode_report_lines(scored: dict) -> list[str]:
+    lines = [
+        "B4  Qwen2.5-0.5B int8/int4 decode",
+        "command  flowllm selftest --decode",
+        (
+            f"bar  mean >= {DECODE_MIN_TPS:.0f} tok/s, std <= {DECODE_MAX_STD:.0f}, "
+            f"int8 agreement >= {DECODE_INT8_MIN_AGREEMENT:.1f}, "
+            f"int4 cosine >= {DECODE_INT4_MIN_COSINE:.2f}"
+        ),
+    ]
+    for name in ("int8", "int4"):
+        lines.append(_decode_row_line(name, scored["rows"][name]))
+    lines.append("B4 PASS" if scored["pass"] else "B4 FAIL")
+    return lines
+
+
+def _decode_row_line(name: str, row: dict) -> str:
+    if row.get("tokens_per_second") is None:
+        why = "; ".join(row.get("reasons") or [])
+        return f"  {name}  no measurement  FAIL  {why}".rstrip()
+    rate = float(row["tokens_per_second"])
+    std = row.get("tokens_per_second_std")
+    spread = f"{float(std):.1f}" if isinstance(std, (int, float)) else "—"
+    bits = []
+    if isinstance(row.get("agreement"), (int, float)):
+        bits.append(f"agreement {float(row['agreement']):.3f}")
+    if isinstance(row.get("cosine"), (int, float)):
+        bits.append(f"cosine {float(row['cosine']):.3f}")
+    flag = "PASS" if row["pass"] else "FAIL"
+    why = "" if row["pass"] else "  " + "; ".join(row.get("reasons") or [])
+    extra = ("  " + "  ".join(bits)) if bits else ""
+    return f"  {name}  {rate:.1f} ± {spread} tok/s{extra}  {flag}{why}"
+
+
+def _step_named(steps: list[dict], name: str) -> dict:
+    for step in steps:
+        if step.get("name") == name:
+            return step
+    return {}
+
+
+def _print_decode_skip(out) -> None:
+    out.print("B4 SKIP  this process has no Apple GPU, so the decode rate was not measured.")
+    out.print("On the Mac, from the flowllm environment:")
+    out.print("  flowllm selftest --decode")
+
+
 def run_suite(
     *,
     quick: bool = False,
@@ -265,8 +366,25 @@ def run_suite(
     quality_fn=None,
     mps_fn=None,
     env_fn=None,
+    decode: bool = False,
 ) -> dict:
     """Run the suite. Injected callables are how the tests avoid downloads."""
+    from .download import quiet_libraries
+
+    quiet_libraries()
+    out = out or make_console()
+    if decode and jobs is None and not _mps_available():
+        if banner:
+            show_banner(out, animate=False)
+        _print_decode_skip(out)
+        return {"decode": True, "b4_status": "skip", "b4_pass": None, "zip": None}
+    if decode and jobs is None:
+        # The reference is fp16, so the trio is prepared. Three repeats is
+        # the smallest sample the spread check means anything on.
+        quick = True
+        airllm = False
+        compare = False
+        repeats = max(int(repeats), 3)
     started = datetime.now(timezone.utc)
     stamp = started.astimezone().strftime("%Y%m%d-%H%M%S")
     root = Path(dest) if dest else Path.home() / "flowllm-results"
@@ -274,7 +392,6 @@ def run_suite(
     folder.mkdir(parents=True, exist_ok=True)
     cache = Path(cache) if cache else Path.home() / ".cache" / "flowllm" / "selftest"
     cache.mkdir(parents=True, exist_ok=True)
-    out = out or make_console()
     log_path = folder / "log.txt"
     _LOG["path"] = log_path
     _LOG["out"] = out
@@ -294,7 +411,9 @@ def run_suite(
     if jobs is None:
         from .backends.llamacpp import available as llamacpp_available
 
-        if big:
+        if decode:
+            jobs = build_jobs(True, False, tokens, compare=False, gguf=False)
+        elif big:
             jobs = build_big_jobs(tokens, compare, gguf=llamacpp_available(), size=_big_size(big))
         else:
             jobs = build_jobs(quick, airllm, tokens, compare, gguf=llamacpp_available())
@@ -309,6 +428,7 @@ def run_suite(
     report = {
         "started": started.isoformat(),
         "quick": quick,
+        "decode": decode,
         "big": _big_size(big) if big else None,
         "airllm": airllm,
         "repeats": repeats,
@@ -330,6 +450,11 @@ def run_suite(
                       f"The {weight} GGUF is downloaded once if it is missing. Close large apps first.[/dim]")
         else:
             _print_plan(out, jobs, quick, repeats, tools, compare)
+        if decode:
+            out.print(
+                "[dim]B4  0.5B int8 and int4 must hold at least 70 tok/s with std at most 8, "
+                "and stay in agreement with the fp16 reference.[/dim]"
+            )
         report["environment"] = (env_fn or collect_environment)()
         (folder / "environment.json").write_text(json.dumps(report["environment"], indent=2) + "\n", encoding="utf-8")
         _print_environment(out, report["environment"])
@@ -430,6 +555,14 @@ def run_suite(
         _print_table(out, steps)
         if report.get("big") == "moe":
             _print_versus(out, steps)
+        if decode:
+            scored = score_decode(steps)
+            report["b4"] = scored
+            report["b4_pass"] = bool(scored["pass"])
+            report["b4_status"] = "pass" if scored["pass"] else "fail"
+            for line in decode_report_lines(scored):
+                out.print(line)
+            _save(folder, report, steps)
         failed = [step for step in steps if step.get("status") == "failed"]
         if archive is not None:
             out.print(f"\n[{ACCENT}]report[/]  {archive}")
@@ -580,16 +713,24 @@ class _WorkBar:
         self.status.start()
 
     def download(self, desc, done, total) -> None:
+        # No total means the column would read "0/? bytes". Stay hidden.
+        try:
+            total_i = int(total)
+        except (TypeError, ValueError):
+            return
+        if isinstance(total, bool) or total_i <= 0:
+            return
+        done_i = int(done or 0)
         self.download_active = True
         if not self.tty:
-            self._print(desc or "download", done, total)
+            self._print(desc or "download", done_i, total_i)
             return
-        self._ensure_download()
+        self._ensure_download(total_i)
         self.dl.update(
             self.dl_task,
             description=str(desc or "download")[:48],
-            completed=done or 0,
-            total=total,
+            completed=min(done_i, total_i),
+            total=total_i,
             visible=True,
         )
 
@@ -609,28 +750,23 @@ class _WorkBar:
             self.dl = None
             self.dl_task = None
 
-    def _ensure_download(self) -> None:
+    def _ensure_download(self, total: int) -> None:
         if self.dl is not None:
             return
-        from rich.progress import (
-            BarColumn,
-            DownloadColumn,
-            Progress,
-            TextColumn,
-            TimeRemainingColumn,
-            TransferSpeedColumn,
-        )
+        from rich.progress import BarColumn, Progress, TextColumn, TimeRemainingColumn, TransferSpeedColumn
+
+        from .download import _KnownBytesColumn
 
         self.dl = Progress(
             TextColumn("{task.description}"),
             BarColumn(bar_width=28),
-            DownloadColumn(),
+            _KnownBytesColumn(),
             TransferSpeedColumn(),
             TimeRemainingColumn(),
             console=self.out,
-            transient=False,
+            transient=True,
         )
-        self.dl_task = self.dl.add_task("download", total=None, visible=False)
+        self.dl_task = self.dl.add_task("download", total=total, completed=0, visible=False)
         self.dl.start()
 
     def _status(self, text: str) -> None:
@@ -1336,10 +1472,13 @@ def _strip_ansi(text: str) -> str:
 def _download_gguf(repo: str, filename: str, size: str) -> str | None:
     try:
         from huggingface_hub import hf_hub_download
+
+        from .download import download_progress
     except Exception:
         return None
     try:
-        return hf_hub_download(repo, filename)
+        with download_progress(_LOG.get("out"), on_progress=_LOG.get("download")):
+            return hf_hub_download(repo, filename)
     except Exception:
         return None
 

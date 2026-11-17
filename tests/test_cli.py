@@ -31,6 +31,14 @@ def test_unknown_command_prints_the_hint(capsys):
     assert "did you mean: flowllm chat models/qwen" in err
 
 
+def test_selftest_decode_flag_is_the_mac_check():
+    from flowllm.cli import build_parser
+
+    args = build_parser().parse_args(["selftest", "--decode", "--no-banner"])
+    assert args.decode is True
+    assert args.command == "selftest"
+
+
 def test_parse_bytes():
     assert parse_bytes("512MB") == 512 * 1024**2
     assert parse_bytes("1.5GB") == int(1.5 * 1024**3)

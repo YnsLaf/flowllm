@@ -124,13 +124,157 @@ def test_download_bridge_counts_bytes_even_if_tqdm_does_not():
     from flowllm.download import _Bridge
 
     seen = {}
-    bridge = _Bridge(None, None, lambda desc, done, total: seen.update(desc=desc, done=done, total=total))
+    bridge = _Bridge(None, lambda desc, done, total: seen.update(desc=desc, done=done, total=total))
     bridge.open("model.safetensors", 1000, 0)
     bridge.add(400)
     bridge.add(100, total=1000)
     assert seen["desc"] == "model.safetensors"
     assert seen["done"] == 500
     assert seen["total"] == 1000
+
+
+def test_download_bridge_hides_an_unknown_total():
+    from flowllm.download import _Bridge
+
+    seen = []
+    bridge = _Bridge(None, lambda *args: seen.append(args))
+    bridge.open("weights", None, 0)
+    bridge.add(32)
+    assert seen == []
+    bridge.add(8, total=64)
+    assert seen[-1] == ("weights", 40, 64)
+
+
+def test_file_count_bars_do_not_clobber_the_byte_total():
+    from tqdm.auto import tqdm
+
+    from flowllm.download import _Bridge, _patch_hub_tqdm, _restore_hub_tqdm
+
+    seen = {}
+    bridge = _Bridge(None, lambda desc, done, total: seen.update(done=done, total=total, desc=desc))
+    saved = _patch_hub_tqdm(bridge)
+    files = bytes_bar = None
+    try:
+        files = tqdm(total=12, desc="Fetching 12 files", disable=True)
+        files.update(3)
+        assert seen == {}
+        bytes_bar = tqdm(total=2000, desc="model.safetensors", unit="B", unit_scale=True, disable=True)
+        bytes_bar.update(500)
+        assert seen["desc"] == "model.safetensors"
+        assert seen["done"] == 500
+        assert seen["total"] == 2000
+        files.update(1)
+        assert seen["total"] == 2000
+        assert seen["done"] == 500
+    finally:
+        if files is not None:
+            files.close()
+        if bytes_bar is not None:
+            bytes_bar.close()
+        _restore_hub_tqdm(saved)
+
+
+def test_known_loader_warnings_are_hidden_and_others_are_not():
+    import warnings
+
+    from flowllm.download import quiet_libraries
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        quiet_libraries()
+        warnings.warn("fix_mistral_regex is unset on this checkpoint", UserWarning)
+        warnings.warn(
+            "hf_xet.download_files() is deprecated. Use XetSession().new_file_download_group() instead.",
+            DeprecationWarning,
+        )
+        warnings.warn("the download really failed", UserWarning)
+    texts = [str(item.message) for item in caught]
+    assert not any("mistral" in text for text in texts)
+    assert not any("hf_xet" in text for text in texts)
+    assert any("really failed" in text for text in texts)
+
+
+def test_decode_score_passes_a_fast_steady_run():
+    from flowllm.selftest import decode_report_lines, score_decode
+
+    steps = [
+        {
+            "name": "bench 0.5b-int8",
+            "status": "ok",
+            "bench": {"tokens_per_second": 74.0, "tokens_per_second_std": 1.2},
+        },
+        {"name": "quality 0.5b-int8", "status": "ok", "agreement": 1.0, "cosine": 0.999},
+        {
+            "name": "bench 0.5b-int4",
+            "status": "ok",
+            "bench": {"tokens_per_second": 81.0, "tokens_per_second_std": 2.0},
+        },
+        {"name": "quality 0.5b-int4", "status": "ok", "agreement": 0.56, "cosine": 0.96},
+    ]
+    scored = score_decode(steps)
+    assert scored["pass"]
+    text = "\n".join(decode_report_lines(scored))
+    assert "B4 PASS" in text
+    assert "74.0" in text
+    assert "flowllm selftest --decode" in text
+
+
+def test_decode_score_fails_the_last_recorded_mac_run():
+    # mac-20261110-204452. These are the published numbers, not a new measurement.
+    from flowllm.selftest import score_decode
+
+    steps = [
+        {
+            "name": "bench 0.5b-int8",
+            "status": "ok",
+            "bench": {"tokens_per_second": 60.5, "tokens_per_second_std": 23.3},
+        },
+        {"name": "quality 0.5b-int8", "status": "ok", "agreement": 1.0, "cosine": 0.999},
+        {
+            "name": "bench 0.5b-int4",
+            "status": "ok",
+            "bench": {"tokens_per_second": 53.0, "tokens_per_second_std": 14.3},
+        },
+        {"name": "quality 0.5b-int4", "status": "ok", "agreement": 0.56, "cosine": 0.959},
+    ]
+    scored = score_decode(steps)
+    assert not scored["pass"]
+    assert not scored["rows"]["int8"]["pass"]
+    assert not scored["rows"]["int4"]["pass"]
+
+
+def test_decode_score_fails_when_int8_leaves_the_reference():
+    from flowllm.selftest import score_decode
+
+    steps = [
+        {
+            "name": "bench 0.5b-int8",
+            "status": "ok",
+            "bench": {"tokens_per_second": 90.0, "tokens_per_second_std": 1.0},
+        },
+        {"name": "quality 0.5b-int8", "status": "ok", "agreement": 0.1, "cosine": 0.4},
+        {
+            "name": "bench 0.5b-int4",
+            "status": "ok",
+            "bench": {"tokens_per_second": 90.0, "tokens_per_second_std": 1.0},
+        },
+        {"name": "quality 0.5b-int4", "status": "ok", "agreement": 0.5, "cosine": 0.96},
+    ]
+    scored = score_decode(steps)
+    assert not scored["rows"]["int8"]["pass"]
+    assert scored["rows"]["int4"]["pass"]
+    assert not scored["pass"]
+
+
+def test_decode_check_skips_without_an_apple_gpu(tmp_path):
+    from flowllm.selftest import _mps_available, run_suite
+
+    if _mps_available():
+        return
+    report = run_suite(decode=True, dest=tmp_path, banner=False)
+    assert report["b4_status"] == "skip"
+    assert report["b4_pass"] is None
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_read_pressure_returns_a_swap_figure():

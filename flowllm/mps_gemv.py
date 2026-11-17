@@ -13,6 +13,13 @@ SHADER = r"""
 #include <metal_stdlib>
 using namespace metal;
 
+// One simdgroup (32 lanes) owns one output row. Neighbouring lanes read
+// neighbouring weights, so the loads merge. A scalar loop with one thread
+// per row strides by K and spends the decode waiting on that stride.
+// The grid is threads = rows * 32, rounded up to a whole threadgroup,
+// so every simdgroup is complete and simd_sum is uniform inside it.
+// signed char: Apple's plain char is unsigned.
+
 kernel void int4_gemv(
     device float* y,
     device const float* x,
@@ -24,27 +31,34 @@ kernel void int4_gemv(
     constant int& packed_cols,
     constant int& group,
     constant int& n_groups,
-    uint row [[thread_position_in_grid]]) {
-    if (row >= (uint)N) return;
-    device const uchar* bytes = packed + row * (uint)packed_cols;
+    uint gid [[thread_position_in_grid]]) {
+    uint lane = gid & 31u;
+    uint row = gid >> 5;
     float acc = 0.f;
-    for (int g = 0; g < n_groups; ++g) {
-        int begin = g * group;
-        int end = begin + group;
-        if (end > K) end = K;
-        float dot = 0.f;
-        float sum = 0.f;
-        for (int col = begin; col < end; ++col) {
-            uchar v = bytes[col >> 1];
-            float code = (col & 1) ? float(v >> 4) : float(v & 15);
-            float xv = x[col];
-            dot += code * xv;
-            sum += xv;
+    if (row < (uint)N) {
+        device const uchar* bytes = packed + row * (uint)packed_cols;
+        for (int g = 0; g < n_groups; ++g) {
+            int begin = g * group;
+            int end = begin + group;
+            if (end > K) end = K;
+            float dot = 0.f;
+            float sum = 0.f;
+            for (int col = begin + (int)lane; col < end; col += 32) {
+                uchar v = bytes[col >> 1];
+                float code = (col & 1) ? float(v >> 4) : float(v & 15);
+                float xv = x[col];
+                dot += code * xv;
+                sum += xv;
+            }
+            dot = simd_sum(dot);
+            sum = simd_sum(sum);
+            if (lane == 0u) {
+                int slot = (int)row * n_groups + g;
+                acc += scale[slot] * dot + zero[slot] * sum;
+            }
         }
-        int slot = (int)row * n_groups + g;
-        acc += scale[slot] * dot + zero[slot] * sum;
     }
-    y[row] = acc;
+    if (lane == 0u && row < (uint)N) y[row] = acc;
 }
 
 kernel void int8_gemv(
@@ -54,15 +68,16 @@ kernel void int8_gemv(
     device const float* scale,
     constant int& N,
     constant int& K,
-    uint row [[thread_position_in_grid]]) {
-    // y is the first buffer so the launch grid covers every output row.
-    // signed char: Apple's plain char is unsigned, which turned negative
-    // int8 weights into large positive codes.
-    if (row >= (uint)N) return;
-    device const signed char* w = packed + row * (uint)K;
+    uint gid [[thread_position_in_grid]]) {
+    uint lane = gid & 31u;
+    uint row = gid >> 5;
     float acc = 0.f;
-    for (int col = 0; col < K; ++col) acc += float(w[col]) * x[col];
-    y[row] = acc * scale[row];
+    if (row < (uint)N) {
+        device const signed char* w = packed + row * (uint)K;
+        for (int col = (int)lane; col < K; col += 32) acc += float(w[col]) * x[col];
+    }
+    acc = simd_sum(acc);
+    if (lane == 0u && row < (uint)N) y[row] = acc * scale[row];
 }
 """
 
@@ -92,10 +107,18 @@ def _library():
     return _LIB
 
 
-# One launch per tile. A single grid over a 152064-row head left the tail
-# uninitialized on device (those rows are NaNs). The tile is the first
-# buffer, so the grid only has to cover the tile.
-_TILE = 4096
+# 32 lanes share one row. The threadgroup stays a multiple of that so a
+# simd_sum never crosses two rows. The head used to be launched in tiles of
+# 4096 because the grid followed whichever tensor was passed first; the
+# launch below passes the grid explicitly.
+_LANES = 32
+_GROUP = 256
+
+# A fresh process times each self-test repeat. MPS moves by a few percent
+# between processes, and a shader that merely tied matmul was selected on
+# one repeat and dropped on the next. That flip is the int8/int4 spread.
+# Keep the shader only when it is clearly ahead of the expanded matmul.
+_SHADER_MARGIN = 1.08
 
 # Dequant-once is faster than the shader for the small resident shapes, and
 # it is the only correct path when the shader fails. Expanding a 7B MLP
@@ -163,11 +186,12 @@ def decide(
     """Pick shader, expand-once, or dequant-every-call.
 
     A shader that fails the numerical check is never used. A correct shader
-    that is slower than matmul is replaced only when the bf16 matrix is
-    small enough to keep. A big correct shader stays, because expanding it
-    would blow the pin budget.
+    is kept when it is clearly faster than matmul. A tie goes to expand for
+    a matrix that fits, because a tie was flipping between repeats. A big
+    correct shader stays even when it is slower: expanding it would blow
+    the pin budget.
     """
-    if ok and shader_s <= gemm_s * 1.05:
+    if ok and shader_s * _SHADER_MARGIN < gemm_s:
         return "shader", used
     if resident and can_expand(rows, cols, itemsize, used):
         return "expand", used + rows * cols * itemsize
@@ -207,16 +231,31 @@ def measure_path(packed, scale, meta, dtype, device, resident: bool, used: int) 
         ok, _err = matches(reference, got)
         shader_s, gemm_s = 1.0, 0.0
         if ok:
-            shader_s = _elapsed(lambda: gemv(activation, packed, scale, meta), device)
+            # Time the call decode actually makes, including the cast back to
+            # the activation dtype. gemv() alone hides that launch. Warm both
+            # paths first so the shader is not charged for waking the GPU.
+            from .qlinear import int_linear
+
             weight = _weight(packed, scale, meta, dtype, device)
             sample = activation.to(dtype=dtype)
-            if resident:
-                gemm_s = _elapsed(lambda: torch.nn.functional.linear(sample, weight), device)
-            else:
-                gemm_s = _elapsed(
-                    lambda: torch.nn.functional.linear(sample, _weight(packed, scale, meta, dtype, device)),
-                    device,
-                )
+
+            def shader_fn():
+                return int_linear(activation, packed, scale, meta, mode="shader")
+
+            def gemm_fn():
+                if resident:
+                    return torch.nn.functional.linear(sample, weight)
+                fresh = _weight(packed, scale, meta, dtype, device)
+                return torch.nn.functional.linear(sample, fresh)
+
+            from .profile_clock import sync_device
+
+            for _ in range(2):
+                shader_fn()
+                gemm_fn()
+            sync_device(device)
+            shader_s = _elapsed(shader_fn, device)
+            gemm_s = _elapsed(gemm_fn, device)
     except Exception:
         ok, shader_s, gemm_s = False, 1.0, 0.0
     return decide(ok, shader_s, gemm_s, rows, cols, itemsize, used, resident)
@@ -242,10 +281,12 @@ def _reference(activation, packed, scale, meta, device) -> torch.Tensor:
     return torch.nn.functional.linear(activation.float(), weight)
 
 
-def _elapsed(fn, device, repeats: int = 2) -> float:
+def _elapsed(fn, device, repeats: int = 8) -> float:
+    """Mean of a warmed batch. One sync at the end, the way a token runs."""
     from .profile_clock import sync_device
 
-    fn()
+    for _ in range(3):
+        fn()
     sync_device(device)
     import time
 
@@ -332,60 +373,112 @@ def check() -> dict:
     return payload
 
 
+def launch_threads(rows: int, group: int = _GROUP) -> int:
+    """Threads for one simdgroup per row, rounded up to a whole threadgroup."""
+    group = max(int(group), _LANES)
+    need = max(int(rows), 1) * _LANES
+    extra = need % group
+    if extra:
+        need += group - extra
+    return need
+
+
+def _group_for(fn) -> int:
+    limit = getattr(fn, "max_threads_per_threadgroup", None)
+    if isinstance(limit, int) and 0 < limit < _GROUP:
+        return max(_LANES, limit - (limit % _LANES))
+    return _GROUP
+
+
+def _launch(fn, args, rows: int) -> bool:
+    """One grid. False means this torch build cannot size the grid itself.
+
+    Falling back to "grid = first tensor" would under-launch: the kernel
+    reads the row from ``gid >> 5``, so a grid of N threads only covers
+    N/32 rows and the tail stays uninitialized.
+    """
+    group = _group_for(fn)
+    try:
+        fn(*args, threads=launch_threads(rows, group), group_size=group)
+    except TypeError:
+        return False
+    return True
+
+
+def _float_row(flat: torch.Tensor, batch: int) -> torch.Tensor:
+    row = flat[batch]
+    return row if row.is_contiguous() else row.contiguous()
+
+
 def gemv(inputs: torch.Tensor, packed: torch.Tensor, scale: torch.Tensor, meta: dict) -> torch.Tensor | None:
     """Run one decode step on MPS. ``None`` means the shader is not usable."""
     lib = _library()
     if lib is None:
         return None
-    flat = inputs.reshape(-1, inputs.shape[-1]).float().contiguous()
+    flat = inputs.reshape(-1, inputs.shape[-1])
+    if flat.dtype != torch.float32:
+        flat = flat.float()
+    if not flat.is_contiguous():
+        flat = flat.contiguous()
     rows = int(packed.shape[0])
     cols = int(meta["shape"][1])
-    outs = []
-    if int(meta["bits"]) == 4 and meta.get("zero"):
-        pair = scale.float().contiguous()
-        scales = pair[..., 0].contiguous()
-        zeros = pair[..., 1].contiguous()
-        blob = packed.contiguous().view(torch.uint8)
-        group = int(meta["group"])
-        n_groups = int(scales.shape[-1])
-        packed_cols = int(blob.shape[-1])
-        for batch in range(flat.shape[0]):
-            pieces = []
-            for start in range(0, rows, _TILE):
-                stop = min(rows, start + _TILE)
-                y = torch.zeros(stop - start, device=flat.device, dtype=torch.float32)
-                lib.int4_gemv(
-                    y,
-                    flat[batch],
-                    blob[start:stop].contiguous(),
-                    scales[start:stop].contiguous(),
-                    zeros[start:stop].contiguous(),
-                    int(stop - start),
-                    cols,
-                    packed_cols,
-                    group,
-                    n_groups,
-                )
-                pieces.append(y)
-            outs.append(torch.cat(pieces, dim=0))
-        return torch.stack(outs, dim=0)
-    if int(meta["bits"]) == 8:
-        blob = packed.contiguous().view(torch.int8)
-        scales = scale.float().contiguous().reshape(-1)
-        for batch in range(flat.shape[0]):
-            pieces = []
-            for start in range(0, rows, _TILE):
-                stop = min(rows, start + _TILE)
-                y = torch.zeros(stop - start, device=flat.device, dtype=torch.float32)
-                lib.int8_gemv(
-                    y,
-                    flat[batch],
-                    blob[start:stop].contiguous(),
-                    scales[start:stop].contiguous(),
-                    int(stop - start),
-                    cols,
-                )
-                pieces.append(y)
-            outs.append(torch.cat(pieces, dim=0))
-        return torch.stack(outs, dim=0)
+    if int(flat.shape[0]) == 0 or rows <= 0 or cols <= 0:
+        return flat.new_zeros(int(flat.shape[0]), max(rows, 0))
+    bits = int(meta["bits"])
+    if bits == 4 and meta.get("zero"):
+        return _int4(lib, flat, packed, scale, meta, rows, cols)
+    if bits == 8:
+        return _int8(lib, flat, packed, scale, rows, cols)
     return None
+
+
+def _stack(outs: list[torch.Tensor]) -> torch.Tensor:
+    if len(outs) == 1:
+        return outs[0].unsqueeze(0)
+    return torch.stack(outs, dim=0)
+
+
+def _int8(lib, flat, packed, scale, rows: int, cols: int) -> torch.Tensor | None:
+    blob = packed if packed.dtype == torch.int8 and packed.is_contiguous() else packed.contiguous().view(torch.int8)
+    scales = scale.detach()
+    if scales.dtype != torch.float32:
+        scales = scales.float()
+    scales = scales.reshape(-1)
+    if not scales.is_contiguous():
+        scales = scales.contiguous()
+    outs = []
+    for batch in range(int(flat.shape[0])):
+        y = torch.empty(rows, device=flat.device, dtype=torch.float32)
+        if not _launch(lib.int8_gemv, (y, _float_row(flat, batch), blob, scales, rows, cols), rows):
+            return None
+        outs.append(y)
+    return _stack(outs)
+
+
+def _int4(lib, flat, packed, scale, meta, rows: int, cols: int) -> torch.Tensor | None:
+    pair = scale.detach()
+    if pair.dtype != torch.float32:
+        pair = pair.float()
+    if not pair.is_contiguous():
+        pair = pair.contiguous()
+    scales = pair[..., 0]
+    zeros = pair[..., 1]
+    if not scales.is_contiguous():
+        scales = scales.contiguous()
+    if not zeros.is_contiguous():
+        zeros = zeros.contiguous()
+    blob = packed if packed.dtype == torch.uint8 and packed.is_contiguous() else packed.contiguous().view(torch.uint8)
+    group = int(meta["group"])
+    n_groups = int(scales.shape[-1])
+    packed_cols = int(blob.shape[-1])
+    outs = []
+    for batch in range(int(flat.shape[0])):
+        y = torch.empty(rows, device=flat.device, dtype=torch.float32)
+        if not _launch(
+            lib.int4_gemv,
+            (y, _float_row(flat, batch), blob, scales, zeros, rows, cols, packed_cols, group, n_groups),
+            rows,
+        ):
+            return None
+        outs.append(y)
+    return _stack(outs)
