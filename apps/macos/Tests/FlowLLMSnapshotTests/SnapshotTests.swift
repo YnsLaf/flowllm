@@ -1,4 +1,5 @@
 import AppKit
+import CoreImage
 import SwiftUI
 import XCTest
 @testable import FlowLLMKit
@@ -220,7 +221,24 @@ final class SnapshotTests: XCTestCase {
         hosting.layer?.isOpaque = false
         hosting.layer?.backgroundColor = NSColor.clear.cgColor
         hosting.frame = NSRect(origin: .zero, size: shotSize)
-        window.contentView = hosting
+        // The window server's vibrancy often is not in the captured bitmap, so a
+        // sharp desktop shows through clear pixels. A blurred copy sits in this
+        // window; the material above it is within-window and tints that blur.
+        let backdropImage = NSImageView(frame: NSRect(origin: .zero, size: shotSize))
+        backdropImage.image = Self.blurred(desktopImage(size: shotSize), radius: 48)
+        backdropImage.imageScaling = .scaleAxesIndependently
+        backdropImage.autoresizingMask = [.width, .height]
+        let frost = NSVisualEffectView(frame: NSRect(origin: .zero, size: shotSize))
+        frost.material = .underWindowBackground
+        frost.blendingMode = .withinWindow
+        frost.state = .active
+        frost.autoresizingMask = [.width, .height]
+        let container = NSView(frame: NSRect(origin: .zero, size: shotSize))
+        container.addSubview(backdropImage)
+        container.addSubview(frost)
+        hosting.autoresizingMask = [.width, .height]
+        container.addSubview(hosting)
+        window.contentView = container
         window.setFrame(NSRect(
             x: visible.midX - shotSize.width / 2,
             y: visible.midY - shotSize.height / 2,
@@ -363,6 +381,18 @@ final class SnapshotTests: XCTestCase {
         NSBezierPath(ovalIn: NSRect(x: size.width * 0.62, y: size.height * 0.55, width: size.width * 0.30, height: size.height * 0.28)).fill()
         image.unlockFocus()
         return image
+    }
+
+    /// Soften the desktop so a capture shows bleed instead of the ellipse edges.
+    private static func blurred(_ image: NSImage, radius: CGFloat) -> NSImage {
+        guard let tiff = image.tiffRepresentation, let input = CIImage(data: tiff) else { return image }
+        let filter = CIFilter.gaussianBlur()
+        filter.inputImage = input
+        filter.radius = Float(radius)
+        guard let output = filter.outputImage else { return image }
+        let context = CIContext(options: nil)
+        guard let cg = context.createCGImage(output, from: input.extent) else { return image }
+        return NSImage(cgImage: cg, size: image.size)
     }
 
     private static func assertDistinctAndNotPlaceholder(_ urls: [URL]) throws {
