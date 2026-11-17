@@ -9,69 +9,132 @@ import XCTest
 /// layout fixture. Speeds stay an em dash because no stats event was supplied.
 @MainActor
 final class SnapshotTests: XCTestCase {
+    /// Names written as `<name>-light.png` and `<name>-dark.png`.
+    private static let screens = [
+        "chat-empty", "chat-thread", "models", "models-confirm", "images",
+        "bench", "reports", "system", "settings", "palette",
+    ]
+
     func testMainScreens() throws {
+        // A child xctest process owns the windows. Creating NSApplication in
+        // this process and returning to XCTest ends in a segfault during teardown.
+        guard ProcessInfo.processInfo.environment["FLOWLLM_SNAPSHOT"] == nil else { return }
         let root = URL(fileURLWithPath: ProcessInfo.processInfo.environment["SNAPSHOT_DIR"] ?? "build/snapshots", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        var written: [URL] = []
+        for name in Self.screens {
+            for scheme in ["light", "dark"] {
+                let label = "\(name)-\(scheme)"
+                let url = root.appendingPathComponent("\(label).png")
+                try Self.launchCapture(name: name, scheme: scheme, to: url)
+                let data = try Data(contentsOf: url)
+                XCTAssertGreaterThan(data.count, 8_000, label)
+                let yellow = try Self.placeholderYellowFraction(url)
+                XCTAssertLessThan(yellow, 0.30, "\(label) is \(yellow) placeholder yellow")
+                written.append(url)
+            }
+        }
+        try Self.assertDistinctAndNotPlaceholder(written)
+    }
+
+    /// One screen, then leave. `_exit` skips AppKit's teardown, which crashes inside xctest.
+    func testCaptureChild() throws {
+        guard let name = ProcessInfo.processInfo.environment["FLOWLLM_SNAPSHOT"],
+              let schemeName = ProcessInfo.processInfo.environment["FLOWLLM_SNAPSHOT_SCHEME"],
+              let path = ProcessInfo.processInfo.environment["FLOWLLM_SNAPSHOT_PATH"] else {
+            return
+        }
+        let scheme: ColorScheme = schemeName == "dark" ? .dark : .light
+        do {
+            Self.note("start \(name)-\(schemeName)")
+            try render(name, scheme: scheme, to: URL(fileURLWithPath: path))
+            fflush(stderr)
+            _exit(0)
+        } catch {
+            fputs("snapshot \(name)-\(schemeName): \(error)\n", stderr)
+            fflush(stderr)
+            _exit(1)
+        }
+    }
+
+    private func render(_ name: String, scheme: ColorScheme, to url: URL) throws {
         let model = AppModel(
             autostart: false,
             defaults: UserDefaults(suiteName: "flowllm.snapshots.\(UUID().uuidString)")!,
             ledgerURL: FileManager.default.temporaryDirectory.appendingPathComponent("flowllm-snapshots-\(UUID().uuidString).json")
         )
-        // Render immediately. Every screen reads the same model, so the shot
-        // has to be taken before the next mutation.
-        var written: [URL] = []
-        written += try shoot(root, "chat-empty", RootView().environment(model))
-
-        model.conversations = [SnapshotTestsData.chat]
-        model.selectedChatID = SnapshotTestsData.chat.id
-        model.selectedModel = SnapshotTestsData.local.ref
-        model.catalog = SnapshotTestsData.catalog
-        model.section = .chat
-        written += try shoot(root, "chat-thread", RootView().environment(model))
-
-        model.section = .models
-        written += try shoot(root, "models", RootView().environment(model))
-
-        model.downloadOffer = SnapshotTestsData.offer
-        written += try shoot(root, "models-confirm", DownloadSheet().environment(model))
-        model.downloadOffer = nil
-
-        model.section = .images
-        model.imagePrompt = "a red fox in the snow"
-        written += try shoot(root, "images", RootView().environment(model))
-
-        model.section = .bench
-        written += try shoot(root, "bench", RootView().environment(model))
-
-        model.reports = SnapshotTestsData.reports
-        model.selectedReportID = SnapshotTestsData.reports.first?.id
-        model.section = .reports
-        written += try shoot(root, "reports", RootView().environment(model))
-
-        model.system = SnapshotTestsData.system
-        model.phase = .ready
-        model.section = .system
-        written += try shoot(root, "system", RootView().environment(model))
-
-        written += try shoot(root, "settings", SettingsView().environment(model))
-        written += try shoot(root, "palette", CommandPalette().environment(model))
-        try Self.assertDistinctAndNotPlaceholder(written)
+        switch name {
+        case "chat-empty":
+            try Self.capture(RootView().environment(model), scheme: scheme, to: url)
+        case "chat-thread":
+            model.conversations = [SnapshotTestsData.chat]
+            model.selectedChatID = SnapshotTestsData.chat.id
+            model.selectedModel = SnapshotTestsData.local.ref
+            model.catalog = SnapshotTestsData.catalog
+            model.section = .chat
+            try Self.capture(RootView().environment(model), scheme: scheme, to: url)
+        case "models":
+            model.catalog = SnapshotTestsData.catalog
+            model.section = .models
+            try Self.capture(RootView().environment(model), scheme: scheme, to: url)
+        case "models-confirm":
+            model.catalog = SnapshotTestsData.catalog
+            model.downloadOffer = SnapshotTestsData.offer
+            try Self.capture(DownloadSheet().environment(model), scheme: scheme, to: url)
+        case "images":
+            model.section = .images
+            model.imagePrompt = "a red fox in the snow"
+            try Self.capture(RootView().environment(model), scheme: scheme, to: url)
+        case "bench":
+            model.section = .bench
+            try Self.capture(RootView().environment(model), scheme: scheme, to: url)
+        case "reports":
+            model.reports = SnapshotTestsData.reports
+            model.selectedReportID = SnapshotTestsData.reports.first?.id
+            model.section = .reports
+            try Self.capture(RootView().environment(model), scheme: scheme, to: url)
+        case "system":
+            model.system = SnapshotTestsData.system
+            model.phase = .ready
+            model.section = .system
+            try Self.capture(RootView().environment(model), scheme: scheme, to: url)
+        case "settings":
+            try Self.capture(SettingsView().environment(model), scheme: scheme, to: url)
+        case "palette":
+            try Self.capture(CommandPalette().environment(model), scheme: scheme, to: url)
+        default:
+            throw NSError(domain: "Snapshot", code: 3, userInfo: [NSLocalizedDescriptionKey: "unknown screen \(name)"])
+        }
     }
 
-    @discardableResult
-    private func shoot(_ root: URL, _ name: String, _ view: some View) throws -> [URL] {
-        var urls: [URL] = []
-        for scheme in [ColorScheme.light, ColorScheme.dark] {
-            let label = "\(name)-\(scheme == .light ? "light" : "dark")"
-            let url = root.appendingPathComponent("\(label).png")
-            try Self.capture(view, scheme: scheme, to: url)
-            let data = try Data(contentsOf: url)
-            XCTAssertGreaterThan(data.count, 8_000, label)
-            let yellow = try Self.placeholderYellowFraction(url)
-            XCTAssertLessThan(yellow, 0.30, "\(label) is \(yellow) placeholder yellow")
-            urls.append(url)
+    private static func launchCapture(name: String, scheme: String, to url: URL) throws {
+        let runner = URL(fileURLWithPath: CommandLine.arguments[0])
+        let bundle = Bundle(for: SnapshotTests.self).bundleURL
+        let logURL = url.deletingPathExtension().appendingPathExtension("log")
+        FileManager.default.createFile(atPath: logURL.path, contents: nil)
+        let log = try FileHandle(forWritingTo: logURL)
+        let proc = Process()
+        proc.executableURL = runner
+        proc.arguments = ["-XCTest", "FlowLLMSnapshotTests.SnapshotTests/testCaptureChild", bundle.path]
+        var env = ProcessInfo.processInfo.environment
+        env["FLOWLLM_SNAPSHOT"] = name
+        env["FLOWLLM_SNAPSHOT_SCHEME"] = scheme
+        env["FLOWLLM_SNAPSHOT_PATH"] = url.path
+        env["XCTestSessionIdentifier"] = nil
+        proc.environment = env
+        proc.standardOutput = log
+        proc.standardError = log
+        try proc.run()
+        proc.waitUntilExit()
+        try log.close()
+        let output = (try? String(contentsOf: logURL, encoding: .utf8)) ?? ""
+        let tail = output.split(separator: "\n").suffix(30).joined(separator: "\n")
+        if proc.terminationReason == .uncaughtSignal {
+            XCTFail("\(name)-\(scheme) capture died with signal \(proc.terminationStatus)\n\(tail)")
+            return
         }
-        return urls
+        XCTAssertEqual(proc.terminationStatus, 0, "\(name)-\(scheme) capture failed\n\(tail)")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: url.path), "\(name)-\(scheme) missing\n\(tail)")
     }
 
     /// ImageRenderer draws `NSViewRepresentable` as a yellow "unsupported" tile, so materials never appear.
@@ -89,8 +152,9 @@ final class SnapshotTests: XCTestCase {
 
         // `NSApp` stays nil until the shared application exists. The test host
         // is xctest, which does not create one on its own.
+        Self.note("application")
         let app = NSApplication.shared
-        app.setActivationPolicy(.regular)
+        app.setActivationPolicy(.accessory)
         RunLoop.current.run(until: Date().addingTimeInterval(0.05))
 
         let screen = NSScreen.main?.frame ?? NSRect(x: 0, y: 0, width: 1600, height: 1000)
@@ -135,6 +199,7 @@ final class SnapshotTests: XCTestCase {
             hosting.layoutSubtreeIfNeeded()
             window.displayIfNeeded()
         }
+        Self.note("window \(window.windowNumber) frame \(NSStringFromRect(window.frame))")
         guard window.windowNumber > 0 else {
             throw NSError(domain: "Snapshot", code: 1, userInfo: [
                 NSLocalizedDescriptionKey: "window is not on screen (screen \(NSStringFromRect(screen)))",
@@ -147,6 +212,7 @@ final class SnapshotTests: XCTestCase {
         let stderr = Pipe()
         capture.standardError = stderr
         capture.standardOutput = Pipe()
+        Self.note("screencapture -l \(window.windowNumber)")
         try capture.run()
         let deadline = Date().addingTimeInterval(20)
         while capture.isRunning && Date() < deadline {
@@ -163,11 +229,16 @@ final class SnapshotTests: XCTestCase {
         window.close()
         backdrop.orderOut(nil)
         backdrop.close()
+        Self.note("screencapture status \(capture.terminationStatus) \(errorText)")
         if capture.terminationStatus != 0 || !FileManager.default.fileExists(atPath: url.path) {
             throw NSError(domain: "Snapshot", code: Int(capture.terminationStatus), userInfo: [
                 NSLocalizedDescriptionKey: "screencapture failed (\(capture.terminationStatus)) window \(window.windowNumber): \(errorText)",
             ])
         }
+    }
+
+    private static func note(_ message: String) {
+        FileHandle.standardError.write(Data("snapshot: \(message)\n".utf8))
     }
 
     private static func desktopWindow(covering screen: NSRect) -> NSWindow {
