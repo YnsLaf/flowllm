@@ -76,7 +76,7 @@ public final class AppModel {
         launchesEngine = autostart
         settings = SettingsStore.load(defaults: defaults)
         let url = ledgerURL ?? DownloadLedger.defaultURL
-        ledgerURL = url
+        self.ledgerURL = url
         ledger = DownloadLedger.load(from: url)
         downloads = ledger.records
         if autostart {

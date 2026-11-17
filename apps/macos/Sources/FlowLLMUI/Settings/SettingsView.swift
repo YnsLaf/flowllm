@@ -5,7 +5,7 @@ public struct SettingsView: View {
 
     @Environment(AppModel.self) private var model
 
-    var body: some View {
+    public var body: some View {
         @Bindable var model = model
         Form {
             Section("Engine") {

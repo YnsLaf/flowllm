@@ -7,7 +7,7 @@ public struct RootView: View {
     @Environment(\.colorScheme) private var scheme
     @FocusState private var focus: FocusField?
 
-    var body: some View {
+    public var body: some View {
         @Bindable var model = model
         ZStack {
             WindowBackground()
