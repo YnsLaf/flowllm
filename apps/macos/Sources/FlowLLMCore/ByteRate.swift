@@ -6,10 +6,15 @@ import Foundation
 /// 0.4 seconds apart, then divides the difference by the time between them.
 /// Nothing is extrapolated.
 struct ByteRate: Equatable, Sendable {
-    private var samples: [(time: Date, bytes: Int64)] = []
+    private struct Sample: Equatable, Sendable {
+        var time: Date
+        var bytes: Int64
+    }
+
+    private var samples: [Sample] = []
 
     mutating func observe(bytes: Int64, at time: Date) -> Double? {
-        samples.append((time, bytes))
+        samples.append(Sample(time: time, bytes: bytes))
         samples.removeAll { time.timeIntervalSince($0.time) > 4 }
         guard let first = samples.first, let last = samples.last else { return nil }
         let elapsed = last.time.timeIntervalSince(first.time)

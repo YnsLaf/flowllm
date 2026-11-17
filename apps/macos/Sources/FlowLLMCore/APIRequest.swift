@@ -25,9 +25,15 @@ enum ClientError: Error, Equatable, LocalizedError {
 /// `download` refuses to build a body unless `confirmed` is true. The check
 /// lives here, next to the bytes that go on the wire, so a view cannot skip it.
 struct APIRequest: Equatable, Sendable {
+    /// A named query item. A tuple is not `Equatable` in this compiler, and the request is compared in tests.
+    struct Query: Equatable, Sendable {
+        var name: String
+        var value: String
+    }
+
     var method: String
     var path: String
-    var query: [(String, String)]
+    var query: [Query]
     var body: Data?
     var stream: Bool
 
@@ -44,7 +50,7 @@ struct APIRequest: Equatable, Sendable {
     }
 
     static func resolve(id: String) -> APIRequest {
-        APIRequest(method: "GET", path: "v1/models/resolve", query: [("id", id)], body: nil, stream: false)
+        APIRequest(method: "GET", path: "v1/models/resolve", query: [Query(name: "id", value: id)], body: nil, stream: false)
     }
 
     static func download(id: String, confirmed: Bool, prepare: PrepareChoice) throws -> APIRequest {
@@ -176,7 +182,7 @@ struct APIRequest: Equatable, Sendable {
         let basePath = components.path.hasSuffix("/") ? String(components.path.dropLast()) : components.path
         components.path = basePath + "/" + path
         if !query.isEmpty {
-            components.queryItems = query.map { URLQueryItem(name: $0.0, value: $0.1) }
+            components.queryItems = query.map { URLQueryItem(name: $0.name, value: $0.value) }
         }
         return components.url
     }

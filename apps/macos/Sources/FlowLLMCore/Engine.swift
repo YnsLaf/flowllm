@@ -218,13 +218,13 @@ actor EngineSupervisor {
     private var attempt = 0
     private var watch: Task<Void, Never>?
     private let eventsStream: AsyncStream<EngineEvent>
-    private let events: AsyncStream<EngineEvent>.Continuation
+    private let sink: AsyncStream<EngineEvent>.Continuation
     private let handle = EngineHandle.shared
 
     init() {
         let pair = AsyncStream<EngineEvent>.makeStream()
         eventsStream = pair.stream
-        events = pair.continuation
+        sink = pair.continuation
     }
 
     func events() -> AsyncStream<EngineEvent> {
@@ -237,7 +237,7 @@ actor EngineSupervisor {
         do {
             try await launch(python: python, fakeEngine: fakeEngine)
         } catch {
-            events.yield(.failed(error.localizedDescription))
+            sink.yield(.failed(error.localizedDescription))
         }
     }
 
@@ -295,13 +295,13 @@ actor EngineSupervisor {
             python: python.path,
             fakeEngine: fakeEngine
         )
-        events.yield(.ready(session))
+        sink.yield(.ready(session))
         watch(process, python: python, fakeEngine: fakeEngine)
     }
 
     private func drain(_ handle: FileHandle) {
         // The continuation is Sendable; the callback is not on the actor.
-        let events = self.events
+        let sink = self.sink
         handle.readabilityHandler = { current in
             let data = current.availableData
             if data.isEmpty {
@@ -312,7 +312,7 @@ actor EngineSupervisor {
             for line in text.split(separator: "\n", omittingEmptySubsequences: true) {
                 let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !trimmed.isEmpty {
-                    events.yield(.log(String(trimmed)))
+                    sink.yield(.log(String(trimmed)))
                 }
             }
         }
@@ -340,16 +340,16 @@ actor EngineSupervisor {
         ready = false
         attempt += 1
         if attempt > RestartPolicy.maxAttempts {
-            events.yield(.failed("The engine stopped (status \(status)) and was not restarted."))
+            sink.yield(.failed("The engine stopped (status \(status)) and was not restarted."))
             return
         }
-        events.yield(.log("The engine stopped. Starting it again."))
+        sink.yield(.log("The engine stopped. Starting it again."))
         try? await Task.sleep(nanoseconds: RestartPolicy.delayNanoseconds(attempt: attempt))
         guard !handle.isShuttingDown else { return }
         do {
             try await launch(python: python, fakeEngine: fakeEngine)
         } catch {
-            events.yield(.failed(error.localizedDescription))
+            sink.yield(.failed(error.localizedDescription))
         }
     }
 }

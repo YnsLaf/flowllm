@@ -62,14 +62,15 @@ struct StoredReport: Equatable, Sendable, Identifiable {
             if let series = numberSeries(values, path: path) {
                 return ([], [series])
             }
-            if let objectSeries = objectSeries(values, path: path) {
+            let fromObjects = objectSeries(values, path: path)
+            if !fromObjects.isEmpty {
                 var scalars: [NumberLeaf] = []
-                var series = objectSeries
+                var series = fromObjects
                 for (index, value) in values.enumerated() {
                     let nested = walk(value, path: path.isEmpty ? "\(index)" : "\(path).\(index)")
                     scalars.append(contentsOf: nested.scalars)
                     series.append(contentsOf: nested.series.filter { candidate in
-                        !objectSeries.contains { $0.path == candidate.path }
+                        !fromObjects.contains { $0.path == candidate.path }
                     })
                 }
                 return (scalars, series)
