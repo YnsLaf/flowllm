@@ -1,0 +1,289 @@
+{
+  "about": "Copied from the write-ups named on each chart. scripts/make_charts.py only draws this file. Do not type a number here that is not already in that write-up.",
+  "charts": [
+    {
+      "id": "moe_qwen3",
+      "kind": "paired",
+      "title": "Qwen3-30B-A3B 4-bit, one self-test",
+      "subtitle": "Same chat prompt, greedy, 64 tokens, 11.6 GB free. Ollama swaps on this Mac, so it is not a bar.",
+      "hardware": "MacBook Air M5, 16 GB",
+      "reports": ["mac-20261111-213719"],
+      "source": "docs/progress/measurements.json",
+      "width": 10.6,
+      "height": 3.55,
+      "legend": true,
+      "panels": [
+        {"key": "tokens_per_second", "heading": "tokens per second, higher is faster", "digits": 1, "unit": ""},
+        {"key": "ttft_seconds", "heading": "seconds to the first token, lower is faster", "digits": 2, "unit": " s"}
+      ],
+      "rows": [
+        {
+          "label": "flowllm, MLX, expert cache",
+          "flowllm": true,
+          "tokens_per_second": 30.607,
+          "ttft_seconds": 0.491,
+          "words_per_second": 26.91
+        },
+        {
+          "label": "llama.cpp, CPU, Q4_K_M",
+          "flowllm": false,
+          "tokens_per_second": 19.52,
+          "ttft_seconds": 3.76216,
+          "words_per_second": 16.79
+        },
+        {
+          "label": "Ollama",
+          "flowllm": false,
+          "note": "not run: swaps on a Mac with this RAM"
+        }
+      ]
+    },
+    {
+      "id": "moe_low_memory",
+      "kind": "lines",
+      "title": "Same 30B model, once free memory drops",
+      "subtitle": "Seven self-tests in a row. flowllm's cache shrinks with free memory; llama.cpp stays in a band. Below about 45 experts per layer, llama.cpp is faster.",
+      "hardware": "MacBook Air M5, 16 GB",
+      "reports": [],
+      "source": "docs/moe-experts.md, no per-run report id was written down",
+      "width": 10.4,
+      "height": 4.5,
+      "ylabel": "tokens per second",
+      "xlabel": "run, and experts kept per layer",
+      "digits": 2,
+      "x": [1, 2, 3, 4, 5, 6, 7],
+      "x_labels": ["1\n66", "2\n58", "3\n63", "4\n58", "5\n53", "6\n33", "7\n34"],
+      "series": [
+        {"label": "flowllm", "flowllm": true, "y": [26.8, 23.1, 25.4, 23.1, 20.4, 13.1, 13.5]},
+        {"label": "llama.cpp", "flowllm": false, "y": [null, 16.95, 16.6, 17.4, 17.1, 15.0, 17.8]}
+      ],
+      "annotations": [
+        {"x": 1, "y": 15.2, "text": "llama.cpp misread,\nnot plotted"}
+      ],
+      "band": {"x0": 5.5, "x1": 7.45, "text": "llama.cpp faster"}
+    },
+    {
+      "id": "moe_sustained",
+      "kind": "lines",
+      "title": "Qwen3-30B-A3B for five minutes",
+      "subtitle": "One essay each, greedy, end token ignored. Words in each 30 s window, counted the same way. flowllm first, 180 s idle, then llama.cpp. Both slow down.",
+      "hardware": "MacBook Air M5, 16 GB",
+      "reports": [],
+      "source": "docs/progress/moe_checks.json, measured 2026-11-11, no self-test report id",
+      "width": 10.4,
+      "height": 4.35,
+      "ylabel": "words per second",
+      "xlabel": "minutes of non-stop generation",
+      "digits": 1,
+      "ends": true,
+      "window_seconds": 30,
+      "series": [
+        {
+          "label": "flowllm",
+          "flowllm": true,
+          "y": [19.43, 16.53, 16.53, 13.23, 11.87, 11.57, 11.4, 15.13, 12.47, 12.63],
+          "tokens_per_second": [26.43, 24.97, 23.73, 20.63, 19.47, 18.93, 19.13, 20.3, 19.23, 19.17]
+        },
+        {
+          "label": "llama.cpp, CPU, Q4_0",
+          "flowllm": false,
+          "y": [14.9, 11.13, 10.07, 8.23, 5.93, 5.27, 5.63, 5.37, 5.57, 4.27]
+        }
+      ],
+      "context": {
+        "flowllm_tokens": 6361,
+        "flowllm_experts": "65 of 128 per layer",
+        "flowllm_hit_rate": 0.9638,
+        "flowllm_first_token_seconds": 2.36,
+        "llama_first_output_seconds_including_load": 16.55
+      }
+    },
+    {
+      "id": "moe_same_size",
+      "kind": "paired",
+      "title": "Same file size, still on the M5",
+      "subtitle": "Back to back. MLX 4-bit 17.18 GB, Q4_0 17.38 GB. 66 experts per layer, 10.75 GB free.",
+      "hardware": "MacBook Air M5, 16 GB",
+      "reports": [],
+      "source": "docs/progress/moe_checks.json, 2026-11-11, no self-test report id",
+      "width": 10.4,
+      "height": 3.15,
+      "legend": true,
+      "panels": [
+        {"key": "tokens_per_second", "heading": "tokens per second, higher is faster", "digits": 2, "unit": ""},
+        {"key": "ttft_seconds", "heading": "seconds to the first token, lower is faster", "digits": 2, "unit": " s"}
+      ],
+      "rows": [
+        {
+          "label": "flowllm, MLX 4-bit",
+          "flowllm": true,
+          "tokens_per_second": 25.682,
+          "ttft_seconds": 0.621
+        },
+        {
+          "label": "llama.cpp, CPU, Q4_0",
+          "flowllm": false,
+          "tokens_per_second": 16.58,
+          "ttft_seconds": 3.94181
+        }
+      ]
+    },
+    {
+      "id": "moe_llama_gpu",
+      "kind": "bars",
+      "title": "llama.cpp with layers on the GPU",
+      "subtitle": "Q4_K_M, the self-test prompt, greedy, 64 tokens, warm-up plus the faster of two. The CPU row is the one the self-test uses, and it is the fast one.",
+      "hardware": "MacBook Air M5, 16 GB",
+      "reports": [],
+      "source": "docs/progress/moe_checks.json, 2026-11-11, no self-test report id",
+      "width": 10.2,
+      "height": 3.25,
+      "panels": [
+        {"key": "tokens_per_second", "heading": "tokens per second", "digits": 2, "unit": ""}
+      ],
+      "rows": [
+        {"label": "0 GPU layers, CPU only", "flowllm": false, "tokens_per_second": 14.41, "ttft_seconds": 5.1077},
+        {"label": "8 GPU layers", "flowllm": false, "tokens_per_second": 2.78, "ttft_seconds": 6.42419},
+        {"label": "16 GPU layers", "flowllm": false, "note": "stopped: critical memory pressure"}
+      ]
+    },
+    {
+      "id": "qwen25_32b",
+      "kind": "bars",
+      "title": "Qwen2.5-32B, MLX next to llama.cpp and Ollama",
+      "subtitle": "Not one run. MLX rows are one prompt, greedy, 32 tokens, single runs. The GGUF rows are shorter self-tests.",
+      "hardware": "MacBook Air M5, 16 GB",
+      "reports": ["mac-20261111-144053", "mac-20261110-211533"],
+      "source": "MLX rows: docs/mlx-streaming.md (2026-11-11, no report id). GGUF rows: the two reports in the footer.",
+      "width": 11.0,
+      "height": 6.9,
+      "panels": [
+        {"key": "tokens_per_second", "heading": "tokens per second", "digits": 3, "unit": ""}
+      ],
+      "rows": [
+        {"section": "MLX 4-bit, one prompt, 32 tokens. No report id."},
+        {"label": "12 resident, 0.5B draft, k=4", "flowllm": true, "tokens_per_second": 0.819},
+        {"label": "12 resident, 0.5B draft, k=6", "flowllm": true, "tokens_per_second": 0.807},
+        {"label": "0 resident, 1.5B draft, k=3", "flowllm": true, "tokens_per_second": 0.771},
+        {"label": "0 resident, 1.5B draft, k=4", "flowllm": true, "tokens_per_second": 0.815},
+        {"label": "0 resident, 1.5B draft, k=5", "flowllm": true, "tokens_per_second": 0.685},
+        {"label": "12 resident, no draft", "flowllm": true, "tokens_per_second": 0.398},
+        {"label": "0 resident, no draft", "flowllm": true, "tokens_per_second": 0.317},
+        {"section": "GGUF self-test, 16 tokens. Ollama is 8 tokens, the day before."},
+        {"label": "flowllm on llama.cpp, no draft", "flowllm": true, "tokens_per_second": 0.17669373687475232, "tokens_per_second_std": 0.029722138539048083},
+        {"label": "llama.cpp, CPU, mapped file", "flowllm": false, "tokens_per_second": 0.05},
+        {"label": "Ollama, defaults", "flowllm": false, "tokens_per_second": 0.04659174729232643}
+      ]
+    },
+    {
+      "id": "qwen25_32b_draft",
+      "kind": "bars",
+      "title": "32B draft on llama.cpp, once the Mac is hot",
+      "subtitle": "The draft lost both self-tests: it ran after a long load.\nCool single runs were faster. They are the lower bars, not an average.",
+      "hardware": "MacBook Air M5, 16 GB",
+      "reports": ["mac-20261111-153247", "mac-20261111-144053"],
+      "source": "docs/llamacpp-backend.md. The single runs under the line have no report id of their own.",
+      "width": 11.0,
+      "height": 6.7,
+      "panels": [
+        {"key": "tokens_per_second", "heading": "tokens per second", "digits": 3, "unit": ""}
+      ],
+      "rows": [
+        {"section": "Self-test, 3 repeats. mac-20261111-153247. Draft after a long load."},
+        {"label": "no draft", "flowllm": true, "swatch": "plain", "tokens_per_second": 0.195, "tokens_per_second_std": 0.013},
+        {"label": "draft", "flowllm": true, "swatch": "draft", "tokens_per_second": 0.119, "tokens_per_second_std": 0.015},
+        {"section": "Self-test, 3 repeats. mac-20261111-144053. Draft after the plain row."},
+        {"label": "no draft", "flowllm": true, "swatch": "plain", "tokens_per_second": 0.17669373687475232, "tokens_per_second_std": 0.029722138539048083},
+        {"label": "draft", "flowllm": true, "swatch": "draft", "tokens_per_second": 0.09779272742770455, "tokens_per_second_std": 0.007115864671860103},
+        {"section": "Single runs from the same notes. No report id of their own."},
+        {"label": "draft, on its own", "flowllm": true, "swatch": "draft", "tokens_per_second": 0.485},
+        {"label": "no draft, first of three", "flowllm": true, "swatch": "plain", "tokens_per_second": 0.200},
+        {"label": "no draft, second", "flowllm": true, "swatch": "plain", "tokens_per_second": 0.194},
+        {"label": "no draft, third", "flowllm": true, "swatch": "plain", "tokens_per_second": 0.195},
+        {"label": "draft, after those three", "flowllm": true, "swatch": "draft", "tokens_per_second": 0.159},
+        {"label": "draft, idle, first of three", "flowllm": true, "swatch": "draft", "tokens_per_second": 0.494},
+        {"label": "draft, idle, second", "flowllm": true, "swatch": "draft", "tokens_per_second": 0.497},
+        {"label": "draft, idle, third", "flowllm": true, "swatch": "draft", "tokens_per_second": 0.441},
+        {"label": "draft, after 4 min of CPU load", "flowllm": true, "swatch": "draft", "tokens_per_second": 0.257}
+      ]
+    },
+    {
+      "id": "qwen25_14b",
+      "kind": "paired",
+      "title": "Qwen2.5-14B Q4_K_M, a tie",
+      "subtitle": "One 8.99 GB file, about 9 GB free, so it still fit. Ollama is a little ahead.",
+      "hardware": "MacBook Air M5, 16 GB",
+      "reports": ["mac-20261110-210309"],
+      "source": "docs/progress/measurements.json",
+      "width": 10.6,
+      "height": 3.45,
+      "legend": true,
+      "panels": [
+        {"key": "tokens_per_second", "heading": "tokens per second, higher is faster", "digits": 2, "unit": ""},
+        {"key": "ttft_seconds", "heading": "seconds to the first token, lower is faster", "digits": 2, "unit": " s"}
+      ],
+      "rows": [
+        {
+          "label": "flowllm on llama.cpp",
+          "flowllm": true,
+          "tokens_per_second": 13.757876235586474,
+          "tokens_per_second_std": 0.1439172846815003,
+          "ttft_seconds": 0.362049
+        },
+        {
+          "label": "llama.cpp",
+          "flowllm": false,
+          "tokens_per_second": 13.88,
+          "ttft_seconds": 0.34241
+        },
+        {
+          "label": "Ollama",
+          "flowllm": false,
+          "tokens_per_second": 14.294060996331787,
+          "ttft_seconds": 0.399972
+        }
+      ]
+    },
+    {
+      "id": "qwen25_7b",
+      "kind": "paired",
+      "title": "Qwen2.5-7B, a tie on llama.cpp, a loss on the engine",
+      "subtitle": "Greedy. The three llama.cpp rows share one GGUF and tie. The engine does not.",
+      "hardware": "MacBook Air M5, 16 GB",
+      "reports": ["mac-20261110-204452"],
+      "source": "docs/progress/measurements.json",
+      "width": 10.6,
+      "height": 4.55,
+      "legend": true,
+      "panels": [
+        {"key": "tokens_per_second", "heading": "tokens per second, higher is faster", "digits": 2, "unit": ""},
+        {"key": "ttft_seconds", "heading": "seconds to the first token, lower is faster", "digits": 2, "unit": " s"}
+      ],
+      "rows": [
+        {"label": "Ollama", "flowllm": false, "tokens_per_second": 26.37982998199577, "ttft_seconds": 0.207496},
+        {"label": "llama.cpp (llama-bench)", "flowllm": false, "tokens_per_second": 25.6, "ttft_seconds": 0.11081},
+        {
+          "label": "flowllm on llama.cpp",
+          "flowllm": true,
+          "tokens_per_second": 25.204019133867167,
+          "tokens_per_second_std": 1.119746160764243,
+          "ttft_seconds": 0.18608433333333338
+        },
+        {
+          "label": "flowllm engine, int8",
+          "flowllm": true,
+          "tokens_per_second": 4.309285108177838,
+          "tokens_per_second_std": 0.00849249073850109,
+          "ttft_seconds": 2.212157958500029
+        },
+        {
+          "label": "flowllm engine, int4",
+          "flowllm": true,
+          "tokens_per_second": 4.000551175736176,
+          "tokens_per_second_std": 0.011132075633208451,
+          "ttft_seconds": 2.3209117503332286
+        }
+      ]
+    }
+  ]
+}

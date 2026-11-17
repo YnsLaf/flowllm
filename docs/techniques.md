@@ -83,4 +83,4 @@ The predictor still turns itself off when a one-token probe is slower than the d
 
 llama-cpp-python has no prebuilt wheel for this platform (`pip install --only-binary=:all:` found nothing). A source build was not run.
 
-`assets/benchmark_qwen25_0.5b_sweep.png` and `assets/benchmark_qwen25_0.5b_long.png` are the previous per-row int4 quantizer. They were not regenerated for the group-wise weights.
+The per-row int4 charts, `benchmark_qwen25_0.5b_sweep.png` and `benchmark_qwen25_0.5b_long.png`, were removed. Those runs were not repeated for the group-wise weights, so the files were not redrawn. The Mac charts are in [benchmarks.md](benchmarks.md).
