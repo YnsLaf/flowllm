@@ -15,6 +15,6 @@ jobs:
       - name: Install CPU torch
         run: pip install torch --index-url https://download.pytorch.org/whl/cpu
       - name: Install FlowLLM
-        run: pip install -e ".[dev]"
+        run: pip install -e ".[dev,app]"
       - name: Unit tests
         run: pytest -m "not integration"

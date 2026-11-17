@@ -41,12 +41,16 @@ class Model:
     size_bytes: int
 
 
-def find_models() -> list[Model]:
-    """MLX folders, GGUF files (Ollama's included), prepared flowllm models and image models."""
+def find_models(directories: list[str] | None = None) -> list[Model]:
+    """MLX folders, GGUF files (Ollama's included), prepared flowllm models and image models.
+
+    ``directories`` defaults to ``MODEL_DIRS``. The serve API passes that list
+    plus ``~/FlowLLM/models``, where it writes prepared checkpoints.
+    """
     from .backends.gguf_files import scan
     from .models import MODEL_DIRS, scan_prepared
 
-    directories = MODEL_DIRS
+    directories = MODEL_DIRS if directories is None else directories
     found: list[Model] = []
     try:
         from .backends.mlx_stream import model_bytes, repo_name, scan_mlx
