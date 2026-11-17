@@ -2,19 +2,43 @@ name: Tests
 
 on:
   push:
+    branches: [main]
   pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: tests-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  test:
+  lint:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
+        with: {python-version: "3.12"}
+      - run: pip install ruff
+      - run: ruff check flowllm/registry.py flowllm/doctor.py flowllm/errors.py
+  test:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        python: ["3.10", "3.12"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: ${{ matrix.python }}}
       - name: Install CPU torch
+        if: runner.os == 'Linux'
         run: pip install torch --index-url https://download.pytorch.org/whl/cpu
-      - name: Install FlowLLM
-        run: pip install -e ".[dev]"
-      - name: Unit tests
-        run: pytest -m "not integration"
+      - run: pip install -e ".[dev]"
+      - run: pytest -m "not integration and not mps" --timeout 300
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - run: pip install build twine
+      - run: python -m build && twine check dist/*

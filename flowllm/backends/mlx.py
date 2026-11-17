@@ -1,7 +1,7 @@
-"""Apple Silicon backend slot.
+"""Availability check for the Apple Silicon MLX dispatch modules.
 
-MLX is not imported here. This module only reports whether it can be used,
-so a later backend can plug in without pretending a Linux run measured it.
+The actual MLX sessions live in :mod:`flowllm.backends.mlx_stream` and
+:mod:`flowllm.backends.mlx_experts` to keep this probe lightweight.
 """
 
 from __future__ import annotations
@@ -17,8 +17,7 @@ def available() -> bool:
 
 def status() -> str:
     if available():
-        return "MLX is installed. FlowLLM does not dispatch to it yet."
+        return "MLX is installed. FlowLLM can dispatch MLX model folders through mlx_stream."
     return (
-        "MLX is not installed. On Apple Silicon it is the natural matmul "
-        "backend; this build keeps the torch MPS path and leaves the hook empty."
+        "MLX is not installed. On Apple Silicon, install flowllm[mlx] to run MLX model folders."
     )

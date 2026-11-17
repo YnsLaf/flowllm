@@ -60,7 +60,7 @@ def _torch() -> Check:
 
         device = "cuda" if torch.cuda.is_available() else "mps" if getattr(torch.backends, "mps", None) and torch.backends.mps.is_available() else "cpu"
         return Check("torch", "ok", f"{torch.__version__}; {device}; import {time.perf_counter() - started:.1f}s")
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - doctor checks must never crash
         return Check("torch", "fail", str(exc), "Install flowllm again in a fresh environment.")
 
 
