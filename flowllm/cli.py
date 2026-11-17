@@ -38,7 +38,16 @@ def main(argv: list[str] | None = None) -> int:
         console().print("\n[dim]stopped[/dim]")
         return 130
     except Exception as exc:
-        console().print(f"[red]error:[/red] {exc}")
+        from .errors import translate
+
+        known = translate(exc)
+        if known is not None:
+            console().print(f"[red]error:[/red] {known.message}")
+            if known.hint:
+                console().print(f"[dim]hint:[/dim] {known.hint}")
+            return known.exit_code
+        console().print(f"[red]error:[/red] unexpected error: {exc}")
+        console().print('[dim]hint:[/dim] run again with --debug and include "flowllm doctor --json" in the issue')
         if args.debug:
             console().print_exception()
         return 1
@@ -60,7 +69,12 @@ def run_command(argv: list[str]) -> int:
     try:
         return args.func(args)
     except Exception as exc:
-        console().print(f"[red]error:[/red] {exc}")
+        from .errors import translate
+
+        known = translate(exc)
+        console().print(f"[red]error:[/red] {(known.message if known else exc)}")
+        if known and known.hint:
+            console().print(f"[dim]hint:[/dim] {known.hint}")
         if args.debug:
             console().print_exception()
         return 1
@@ -118,6 +132,10 @@ def build_parser() -> _Parser:
 
     models = sub.add_parser("models", parents=[common], help="list tested model recommendations")
     models.set_defaults(func=cmd_models)
+
+    doctor = sub.add_parser("doctor", parents=[common], help="check this machine and installed backends")
+    doctor.add_argument("--json", action="store_true", help="print machine-readable diagnostics")
+    doctor.set_defaults(func=cmd_doctor)
 
     prepare = sub.add_parser("prepare", parents=[common], help="split a model into per-layer safetensors")
     prepare.add_argument("model", help="Hugging Face repo id or a local model directory")
@@ -308,6 +326,28 @@ def cmd_models(args) -> int:
         table.add_row(entry.name, entry.params, entry.backend, f"{entry.min_memory_gb} GB", entry.status)
     console().print(table)
     return 0
+
+
+def cmd_doctor(args) -> int:
+    import json
+
+    from rich.table import Table
+
+    from .doctor import as_json, checks
+
+    if args.json:
+        console().print_json(json.dumps(as_json()))
+        return 0 if not any(item.status == "fail" for item in checks()) else 1
+    table = Table(title="flowllm doctor")
+    table.add_column("status")
+    table.add_column("check")
+    table.add_column("detail")
+    table.add_column("fix")
+    result = checks()
+    for item in result:
+        table.add_row(item.status, item.name, item.detail, item.fix)
+    console().print(table)
+    return 0 if not any(item.status == "fail" for item in result) else 1
 
 
 def cmd_run(args) -> int:
