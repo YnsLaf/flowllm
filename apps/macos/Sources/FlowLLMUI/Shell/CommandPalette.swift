@@ -14,7 +14,7 @@ struct CommandPalette: View {
             Spacer()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color.black.opacity(0.12))
+        .background(.thinMaterial)
         .onTapGesture { model.palettePresented = false }
     }
 
@@ -27,7 +27,7 @@ struct CommandPalette: View {
                 .focused($focused)
                 .padding(Space.md)
                 .onSubmit { run(commands) }
-            Hairline()
+            Divider()
             ScrollView {
                 VStack(spacing: 0) {
                     ForEach(Array(commands.enumerated()), id: \.element.id) { offset, command in
@@ -54,12 +54,7 @@ struct CommandPalette: View {
             }
             .frame(maxHeight: 320)
         }
-        .background {
-            VisualEffect(material: .hudWindow, blending: .withinWindow)
-        }
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Color.primary.opacity(0.12), lineWidth: 1))
-        .shadow(color: Color.black.opacity(0.18), radius: 24, y: 12)
+        .glassPanel()
         .onAppear { focused = true }
         .onChange(of: query) { _, _ in index = 0 }
         .onKeyPress(.escape) {

@@ -37,13 +37,13 @@ enum AppSection: String, CaseIterable, Identifiable, Hashable {
     var symbol: String {
         switch self {
         case .chat: "bubble.left.and.bubble.right"
-        case .models: "square.stack.3d.up"
+        case .models: "square.stack"
         case .images: "photo"
         case .bench: "speedometer"
-        case .selftest: "checkmark.seal"
+        case .selftest: "checkmark.circle"
         case .tune: "slider.horizontal.3"
-        case .reports: "chart.bar.xaxis"
-        case .system: "gauge.with.dots.needle.67percent"
+        case .reports: "chart.bar"
+        case .system: "desktopcomputer"
         case .jobs: "arrow.down.circle"
         case .settings: "gearshape"
         }

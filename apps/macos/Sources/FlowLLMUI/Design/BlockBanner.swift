@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Loading stand-in. The terminal banner is not drawn.
+/// Shown while a reply has not produced tokens yet.
 struct BlockBanner: View {
     var started: Date
     var playIntro: Bool
@@ -8,10 +8,9 @@ struct BlockBanner: View {
     var body: some View {
         let _ = (started, playIntro)
         HStack(spacing: Space.sm) {
-            FlowMark()
-                .frame(width: 36, height: 36)
+            ProgressView()
+                .controlSize(.small)
             Text("Loading the model")
-                .font(.system(size: 14, weight: .medium))
                 .foregroundStyle(.secondary)
         }
         .accessibilityLabel("Loading")

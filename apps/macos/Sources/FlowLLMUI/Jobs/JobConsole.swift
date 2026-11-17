@@ -26,23 +26,21 @@ struct JobConsole: View {
             }
             if let error = session.error {
                 Text(error)
-                    .font(.system(size: 12))
-                    .foregroundStyle(Theme.warn)
+                    .font(.callout)
+                    .foregroundStyle(.orange)
             }
             if !session.logs.isEmpty {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 2) {
                         ForEach(Array(session.logs.enumerated()), id: \.offset) { _, line in
                             Text(line)
-                                .font(.system(size: 11, design: .monospaced))
+                                .font(.caption.monospaced())
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .textSelection(.enabled)
                         }
                     }
                 }
                 .frame(maxHeight: 180)
-                .padding(Space.xs)
-                .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             }
             if let result = session.result {
                 Text(result.pretty())
@@ -51,9 +49,6 @@ struct JobConsole: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .padding(Space.md)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Color.primary.opacity(0.08), lineWidth: 1))
     }
 }
 
@@ -63,7 +58,6 @@ struct DownloadFooter: View {
     var body: some View {
         if let session = model.downloadJob, !session.finished || session.error != nil {
             VStack(spacing: 0) {
-                Hairline()
                 HStack(spacing: Space.xs) {
                     LogoProgressRing(fraction: session.fraction, indeterminate: session.indeterminate)
                         .frame(width: 32, height: 32)

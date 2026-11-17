@@ -4,14 +4,13 @@ import SwiftUI
 struct ChatView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.colorScheme) private var scheme
     var focus: FocusState<FocusField?>.Binding
 
-    private let suggestions = [
-        "Explain what a transformer layer does.",
-        "What is the difference between prefill and decode?",
-        "What should I check before a long download?",
-        "Help me write a prompt for an image.",
+    private let suggestions: [(label: String, prompt: String)] = [
+        ("Transformer layer", "Explain what a transformer layer does."),
+        ("Prefill vs decode", "What is the difference between prefill and decode?"),
+        ("Before a download", "What should I check before a long download?"),
+        ("Image prompt", "Help me write a prompt for an image."),
     ]
 
     var body: some View {
@@ -19,18 +18,18 @@ struct ChatView: View {
             if let chat = model.selectedChat, !chat.messages.isEmpty {
                 transcript(chat)
             } else {
-                empty
+                suggestionsRow
             }
             if let error = Known.text(model.chatError) {
                 Text(error)
-                    .font(.system(size: 13))
-                    .foregroundStyle(Theme.warn)
-                    .frame(maxWidth: 760, alignment: .leading)
-                    .padding(.horizontal, Space.lg)
+                    .font(.callout)
+                    .foregroundStyle(.orange)
+                    .frame(maxWidth: 720, alignment: .leading)
                     .padding(.bottom, Space.xs)
             }
             composer
         }
+        .flowSubtitle("Messages stay on this Mac")
     }
 
     private func transcript(_ chat: Conversation) -> some View {
@@ -50,9 +49,8 @@ struct ChatView: View {
                         .id(message.id)
                     }
                 }
-                .padding(.horizontal, Space.xl)
                 .padding(.vertical, Space.lg)
-                .frame(maxWidth: 760)
+                .frame(maxWidth: 720)
                 .frame(maxWidth: .infinity)
             }
             .onChange(of: chat.messages.last?.content) { _, _ in
@@ -69,61 +67,28 @@ struct ChatView: View {
         }
     }
 
-    private var empty: some View {
-        ScrollView {
-            VStack(spacing: Space.lg) {
-                VStack(spacing: Space.xs) {
-                    Text("What do you want to run?")
-                        .font(.system(size: 28, weight: .semibold))
-                    Text("Pick a model on this Mac, then send a message. Speeds stay blank until the engine reports them.")
-                        .font(.system(size: 14))
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                        .frame(maxWidth: 460)
-                }
-                modelPicker
-                LazyVGrid(columns: [GridItem(.flexible(), spacing: Space.sm), GridItem(.flexible(), spacing: Space.sm)], spacing: Space.sm) {
-                    ForEach(suggestions, id: \.self) { line in
-                        Button {
-                            model.draft = line
+    private var suggestionsRow: some View {
+        VStack {
+            Spacer()
+            if model.catalog.local.isEmpty {
+                Button("Choose a model") { model.section = .models }
+                    .modifier(ProminentAction())
+                    .padding(.bottom, Space.md)
+            }
+            GlassGroup {
+                HStack(spacing: Space.xs) {
+                    ForEach(suggestions, id: \.label) { item in
+                        Button(item.label) {
+                            model.draft = item.prompt
                             focus.wrappedValue = .composer
-                        } label: {
-                            Text(line)
-                                .font(.system(size: 13))
-                                .foregroundStyle(.primary)
-                                .multilineTextAlignment(.leading)
-                                .frame(maxWidth: .infinity, minHeight: 64, alignment: .leading)
-                                .padding(Space.md)
-                                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                         }
-                        .buttonStyle(PressStyle())
+                        .modifier(GlassChip())
                     }
                 }
             }
-            .padding(.horizontal, Space.xl)
-            .padding(.vertical, Space.xl)
-            .frame(maxWidth: 720)
-            .frame(maxWidth: .infinity)
+            Spacer()
         }
-    }
-
-    @ViewBuilder
-    private var modelPicker: some View {
-        if model.catalog.local.isEmpty {
-            AccentButton(title: "Choose a model", systemImage: "cpu") {
-                model.section = .models
-            }
-        } else {
-            Picker("Model", selection: Bindable(model).selectedModel) {
-                Text("Choose a model").tag("")
-                ForEach(model.catalog.local) { item in
-                    Text(ModelTitle.line(name: item.pickerTitle, quant: item.quant)).tag(item.ref)
-                }
-            }
-            .pickerStyle(.menu)
-            .controlSize(.large)
-            .tint(Theme.accent(scheme))
-        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private var composer: some View {
@@ -133,16 +98,13 @@ struct ChatView: View {
             HStack(alignment: .bottom, spacing: Space.sm) {
                 Button(action: attach) {
                     Image(systemName: "paperclip")
-                        .font(.system(size: 15, weight: .medium))
                         .symbolRenderingMode(.hierarchical)
-                        .frame(width: 32, height: 32)
                 }
-                .buttonStyle(PressStyle())
+                .buttonStyle(.borderless)
                 .help("Add a file path to the message")
                 .accessibilityLabel("Attach a file")
                 TextField("Message", text: $model.draft, axis: .vertical)
                     .textFieldStyle(.plain)
-                    .font(.system(size: 15))
                     .lineLimit(1...8)
                     .focused(focus, equals: .composer)
                     .onSubmit { Task { await model.send() } }
@@ -153,26 +115,21 @@ struct ChatView: View {
                         Task { await model.send() }
                     }
                 } label: {
-                    Image(systemName: model.streaming ? "stop.fill" : "arrow.up")
-                        .font(.system(size: 14, weight: .bold))
-                        .foregroundStyle(scheme == .dark ? Color.black : Color.white)
-                        .frame(width: 32, height: 32)
-                        .background(Circle().fill(Theme.accent(scheme)))
+                    Image(systemName: model.streaming ? "stop" : "arrow.up")
+                        .symbolRenderingMode(.hierarchical)
                 }
-                .buttonStyle(PressStyle())
+                .modifier(ProminentIcon())
                 .disabled(!model.streaming && (model.selectedModel.isEmpty || model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
                 .accessibilityLabel(model.streaming ? "Stop" : "Send")
                 .keyboardShortcut(.return, modifiers: .command)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-            .shadow(color: .black.opacity(scheme == .dark ? 0.35 : 0.08), radius: 16, y: 6)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .glassCapsule()
         }
-        .padding(.horizontal, Space.xl)
-        .padding(.bottom, Space.lg)
-        .padding(.top, Space.xs)
-        .frame(maxWidth: 800)
+        .padding(.horizontal, Space.lg)
+        .padding(.bottom, Space.md)
+        .frame(maxWidth: 720)
         .frame(maxWidth: .infinity)
     }
 
@@ -201,22 +158,19 @@ struct MessageRow: View {
     @State private var hovered = false
 
     var body: some View {
-        HStack(alignment: .top, spacing: Space.sm) {
-            if message.role == "user" { Spacer(minLength: 64) }
+        HStack(alignment: .top) {
+            if message.role == "user" { Spacer(minLength: 48) }
             VStack(alignment: message.role == "user" ? .trailing : .leading, spacing: Space.xs) {
                 bubble
                 if hovered || streaming {
                     HStack(spacing: Space.sm) {
                         Button("Copy", action: onCopy)
-                            .buttonStyle(.borderless)
-                            .controlSize(.regular)
                         if let onRegenerate {
                             Button("Regenerate", action: onRegenerate)
-                                .buttonStyle(.borderless)
-                                .controlSize(.regular)
                         }
                     }
-                    .font(.system(size: 12))
+                    .buttonStyle(.borderless)
+                    .controlSize(.small)
                 }
             }
             if message.role != "user" { Spacer(minLength: 48) }
@@ -228,28 +182,24 @@ struct MessageRow: View {
     private var bubble: some View {
         if message.role == "user" {
             Text(message.content)
-                .font(.system(size: 15))
                 .textSelection(.enabled)
-                .padding(.horizontal, Space.md)
-                .padding(.vertical, Space.sm)
-                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .padding(.horizontal, Space.sm)
+                .padding(.vertical, Space.xs)
+                .background(.quaternary, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         } else if message.content.isEmpty && streaming {
             VStack(alignment: .leading, spacing: Space.sm) {
                 BlockBanner(started: Date(), playIntro: true)
                 Text(phaseLabel)
-                    .font(.system(size: 13))
                     .foregroundStyle(.secondary)
             }
-            .accessibilityLabel("Loading the model")
         } else {
             VStack(alignment: .leading, spacing: Space.xs) {
                 MarkdownView(text: message.content)
                 if streaming {
-                    StreamTick()
-                        .frame(width: 28, height: 18)
+                    ProgressView()
+                        .controlSize(.small)
                 }
             }
-            .font(.system(size: 15))
         }
     }
 
@@ -264,44 +214,22 @@ struct MessageRow: View {
     }
 }
 
-struct StreamTick: View {
-    var body: some View {
-        FlowMark()
-            .frame(width: 18, height: 18)
-            .allowsHitTesting(false)
-    }
-}
-
-/// Shown only when the engine has actually reported a figure.
 struct LiveStatus: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        let chips = items
-        if chips.isEmpty {
+        let line = items.joined(separator: "  ·  ")
+        if line.isEmpty {
             EmptyView()
         } else {
             HStack(spacing: Space.sm) {
-                ForEach(chips, id: \.self) { chip in
-                    Text(chip)
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                }
-                if let resident = model.stats?.layersResident, let streamed = model.stats?.layersStreamed {
-                    LayerStrip(resident: resident, streamed: streamed)
-                } else if let resident = model.stats?.layersResident {
-                    LayerStrip(resident: resident, streamed: nil)
-                } else if let streamed = model.stats?.layersStreamed {
-                    LayerStrip(resident: nil, streamed: streamed)
-                }
-                if let phase = model.generationPhase, let progress = phase.progress {
-                    ProgressFraction(fraction: progress)
-                        .frame(width: 72)
+                Text(line)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                if model.stats?.layersResident != nil || model.stats?.layersStreamed != nil {
+                    LayerStrip(resident: model.stats?.layersResident, streamed: model.stats?.layersStreamed)
                 }
             }
-            .padding(.horizontal, Space.sm)
-            .padding(.vertical, 6)
-            .background(.regularMaterial, in: Capsule())
         }
     }
 
@@ -313,9 +241,6 @@ struct LiveStatus: View {
         if let backend = Known.text(model.stats?.backend) {
             lines.append(backend)
         }
-        if let rate = model.stats?.prefetchHitRate, rate.isFinite {
-            lines.append("prefetch \(LiveNumber.decimal(rate, digits: 2))")
-        }
         if let free = model.stats?.memoryFree {
             lines.append("\(ByteFormat.string(from: free)) free")
         }
@@ -323,23 +248,5 @@ struct LiveStatus: View {
             lines.append("fake engine")
         }
         return lines
-    }
-}
-
-struct ProgressFraction: View {
-    var fraction: Double
-    @Environment(\.colorScheme) private var scheme
-
-    var body: some View {
-        GeometryReader { geo in
-            ZStack(alignment: .leading) {
-                Capsule().fill(Color.primary.opacity(0.10))
-                Capsule()
-                    .fill(Theme.accent(scheme))
-                    .frame(width: geo.size.width * min(1, max(0, fraction)))
-            }
-        }
-        .frame(height: 4)
-        .accessibilityLabel("Progress \(Int((min(1, max(0, fraction)) * 100).rounded())) percent")
     }
 }

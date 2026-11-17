@@ -158,8 +158,8 @@ final class SnapshotTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: url.path), "\(name)-\(scheme) missing\n\(tail)")
     }
 
-    /// The app window is 1200×800 (`defaultSize` on the `WindowGroup`).
-    private static let windowSize = NSSize(width: 1200, height: 800)
+    /// The app window is 1200×780 (`defaultSize` on the `WindowGroup`).
+    private static let windowSize = NSSize(width: 1200, height: 780)
 
     /// ImageRenderer draws `NSViewRepresentable` as a yellow "unsupported" tile, so materials never appear.
     /// Behind-window vibrancy is composited by the window server. `cacheDisplay` and `screencapture -l`
@@ -344,15 +344,18 @@ final class SnapshotTests: XCTestCase {
         let image = NSImage(size: size)
         image.lockFocus()
         let gradient = NSGradient(colors: [
-            NSColor(calibratedRed: 0.36, green: 0.55, blue: 0.78, alpha: 1),
-            NSColor(calibratedRed: 0.76, green: 0.82, blue: 0.86, alpha: 1),
-            NSColor(calibratedRed: 0.45, green: 0.55, blue: 0.40, alpha: 1),
+            NSColor(calibratedRed: 0.10, green: 0.28, blue: 0.85, alpha: 1),
+            NSColor(calibratedRed: 0.55, green: 0.18, blue: 0.72, alpha: 1),
+            NSColor(calibratedRed: 0.95, green: 0.35, blue: 0.28, alpha: 1),
+            NSColor(calibratedRed: 0.98, green: 0.72, blue: 0.22, alpha: 1),
         ])
-        gradient?.draw(in: NSRect(origin: .zero, size: size), angle: -90)
-        NSColor.white.withAlphaComponent(0.55).setFill()
-        NSBezierPath(roundedRect: NSRect(x: size.width * 0.08, y: size.height * 0.28, width: size.width * 0.28, height: size.height * 0.34), xRadius: 16, yRadius: 16).fill()
-        NSColor(calibratedWhite: 0.12, alpha: 0.35).setFill()
-        NSBezierPath(roundedRect: NSRect(x: size.width * 0.55, y: size.height * 0.18, width: size.width * 0.30, height: size.height * 0.42), xRadius: 16, yRadius: 16).fill()
+        gradient?.draw(in: NSRect(origin: .zero, size: size), angle: -35)
+        NSColor(calibratedRed: 0.20, green: 0.85, blue: 0.72, alpha: 0.85).setFill()
+        NSBezierPath(ovalIn: NSRect(x: size.width * 0.08, y: size.height * 0.45, width: size.width * 0.42, height: size.height * 0.42)).fill()
+        NSColor(calibratedRed: 0.95, green: 0.25, blue: 0.55, alpha: 0.75).setFill()
+        NSBezierPath(ovalIn: NSRect(x: size.width * 0.48, y: size.height * 0.12, width: size.width * 0.46, height: size.height * 0.40)).fill()
+        NSColor(calibratedRed: 1, green: 0.85, blue: 0.25, alpha: 0.7).setFill()
+        NSBezierPath(ovalIn: NSRect(x: size.width * 0.62, y: size.height * 0.55, width: size.width * 0.30, height: size.height * 0.28)).fill()
         image.unlockFocus()
         return image
     }

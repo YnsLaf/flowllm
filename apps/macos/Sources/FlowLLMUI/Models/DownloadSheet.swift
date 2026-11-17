@@ -2,72 +2,56 @@ import SwiftUI
 
 struct DownloadSheet: View {
     @Environment(AppModel.self) private var model
-    @Environment(\.colorScheme) private var scheme
     @State private var prepare: PrepareChoice = .none
 
     var body: some View {
         if let offer = model.downloadOffer {
-            VStack(alignment: .leading, spacing: Space.md) {
-                HStack(alignment: .center, spacing: Space.md) {
-                    FlowMark()
-                        .frame(width: 54, height: 40)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(offer.name)
-                            .font(.system(size: 16, weight: .semibold))
-                        Text(offer.repoID)
-                            .font(.system(size: 12, design: .monospaced))
-                            .foregroundStyle(.secondary)
-                            .textSelection(.enabled)
+            Form {
+                Section {
+                    LabeledContent("Name", value: offer.name)
+                    LabeledContent("Repo", value: offer.repoID)
+                    facts(offer)
+                    FitLabel(residence: offer.residence)
+                }
+                if let note = diskNote(offer) {
+                    Section {
+                        Text(note).foregroundStyle(.orange)
                     }
                 }
-                facts(offer)
-                if let note = diskNote(offer) {
-                    Text(note)
-                        .font(.system(size: 12))
-                        .foregroundStyle(Theme.warn)
-                }
-                Text(offer.residence.detail)
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
                 if offer.fake {
-                    Text("This resolve response is marked fake. The byte count is the server's fixture, not a model size. Speeds from this engine stay empty.")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    Section {
+                        Text("This resolve response is marked fake. The byte count is the server's fixture, not a model size. Speeds from this engine stay empty.")
+                            .foregroundStyle(.secondary)
+                    }
                 }
-                VStack(alignment: .leading, spacing: Space.xs) {
-                    Text("Prepare after download")
-                        .font(.system(size: 12, weight: .medium))
+                Section {
                     Picker("Prepare after download", selection: $prepare) {
                         ForEach(PrepareChoice.allCases, id: \.self) { choice in
                             Text(choice.title).tag(choice)
                         }
                     }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
                     .disabled(!offer.prepareSupported)
                     Text(offer.prepareSupported ? prepareNote : (offer.prepareReason ?? "Prepare is not available for this file."))
-                        .font(.system(size: 11))
-                        .foregroundStyle(.tertiary)
-                        .fixedSize(horizontal: false, vertical: true)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
                 }
                 if !offer.canConfirm {
-                    Text(blockedReason(offer))
-                        .font(.system(size: 12))
-                        .foregroundStyle(Theme.warn)
+                    Section {
+                        Text(blockedReason(offer)).foregroundStyle(.orange)
+                    }
                 }
-                HStack {
-                    Spacer()
-                    Button("Cancel") { model.dismissOffer() }
-                        .keyboardShortcut(.cancelAction)
-                        .controlSize(.large)
-                    AccentButton(title: "Download", systemImage: "arrow.down", enabled: offer.canConfirm) {
+                Section {
+                    Button("Download") {
                         Task { await model.confirmDownload(prepare: prepare) }
                     }
+                    .modifier(ProminentAction())
+                    .disabled(!offer.canConfirm)
                     .keyboardShortcut(.defaultAction)
+                    Button("Cancel") { model.dismissOffer() }
+                        .keyboardShortcut(.cancelAction)
                 }
             }
-            .padding(Space.lg)
+            .formStyle(.grouped)
             .frame(width: 480)
             .onAppear { prepare = offer.prepareSupported ? offer.prepare : .none }
         }

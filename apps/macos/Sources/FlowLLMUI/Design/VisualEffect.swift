@@ -5,10 +5,10 @@ import SwiftUI
 /// for the window and the command palette, where the material has to sample
 /// what is actually behind the glass.
 ///
-/// `followsWindowActiveState` lets an inactive window quiet down the way a
-/// system sidebar does. Reduce Transparency is applied by AppKit for these
-/// materials; the caller also substitutes a flat fill when the setting is on
-/// so the window does not depend on that fallback.
+/// `.active` keeps the blur sampling the desktop even when the window is not
+/// key, which is what the snapshots and an unfocused window need.
+/// Reduce Transparency is applied by AppKit; the caller also uses the system
+/// window background when that setting is on.
 struct VisualEffect: NSViewRepresentable {
     var material: NSVisualEffectView.Material
     var blending: NSVisualEffectView.BlendingMode = .behindWindow
@@ -27,7 +27,7 @@ struct VisualEffect: NSViewRepresentable {
     private func apply(_ view: NSVisualEffectView) {
         view.material = material
         view.blendingMode = blending
-        view.state = .followsWindowActiveState
+        view.state = .active
         view.isEmphasized = emphasized
     }
 }
@@ -71,9 +71,6 @@ struct WindowChrome: NSViewRepresentable {
         if let clip = view as? NSClipView {
             clip.drawsBackground = false
         }
-        if name.contains("Divider") {
-            view.alphaValue = 0
-        }
         if name.contains("NSSplitView") || name.contains("Titlebar") || name.contains("NSThemeFrame") {
             view.wantsLayer = true
             view.layer?.backgroundColor = NSColor.clear.cgColor
@@ -86,11 +83,10 @@ struct WindowChrome: NSViewRepresentable {
 
 struct WindowBackground: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         if reduceTransparency {
-            (scheme == .dark ? Color(white: 0.12) : Color(white: 0.96))
+            Color(nsColor: .windowBackgroundColor)
                 .ignoresSafeArea()
         } else {
             VisualEffect(material: .underWindowBackground, blending: .behindWindow)

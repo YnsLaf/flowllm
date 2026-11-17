@@ -74,7 +74,7 @@ struct CodeBlock: View {
             }
             .padding(.horizontal, Space.sm)
             .padding(.vertical, 6)
-            Hairline()
+            Divider()
             ScrollView(.horizontal) {
                 Text(text)
                     .font(.system(size: 12, design: .monospaced))
@@ -83,7 +83,6 @@ struct CodeBlock: View {
                     .padding(Space.sm)
             }
         }
-        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(Color.primary.opacity(0.08), lineWidth: 1))
+        .background(.quaternary, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 }

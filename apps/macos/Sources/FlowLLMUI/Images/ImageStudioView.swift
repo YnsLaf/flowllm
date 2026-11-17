@@ -6,104 +6,73 @@ struct ImageStudioView: View {
 
     var body: some View {
         @Bindable var model = model
-        HStack(alignment: .top, spacing: Space.md) {
-            form
-                .frame(width: 400)
-            canvas
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
-        .padding(Space.lg)
-    }
-
-    private var form: some View {
-        @Bindable var model = model
-        return VStack(alignment: .leading, spacing: Space.md) {
-            PageHeader(title: "Images", subtitle: "Qwen-Image through the server. A download, if one is needed, waits for you to confirm.")
-            TextField("Describe the image", text: $model.imagePrompt, axis: .vertical)
-                .lineLimit(6...12)
-                .textFieldStyle(.plain)
-                .font(.system(size: 15))
-                .padding(Space.md)
-                .frame(minHeight: 160, alignment: .topLeading)
-                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-            MaterialCard {
-                VStack(alignment: .leading, spacing: Space.md) {
-                    VStack(alignment: .leading, spacing: Space.xs) {
-                        Text("Steps")
-                            .font(.system(size: 13, weight: .semibold))
-                        Stepper(value: $model.imageSteps, in: 1...80) {
-                            Text("\(model.imageSteps)")
-                                .font(.system(size: 20, weight: .semibold))
-                                .monospacedDigit()
-                        }
-                        .controlSize(.large)
-                        Text("Sent with the request. The command default is 20.")
-                            .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
+        HSplitView {
+            Form {
+                Section {
+                    TextField("Describe the image", text: $model.imagePrompt, axis: .vertical)
+                        .lineLimit(5...12)
+                } header: {
+                    Text("Prompt")
+                } footer: {
+                    Text("Qwen-Image through the server. A download, if one is needed, waits for you to confirm.")
+                }
+                Section("Output") {
+                    Stepper(value: $model.imageSteps, in: 1...80) {
+                        Text("Steps: \(model.imageSteps)")
                     }
-                    VStack(alignment: .leading, spacing: Space.xs) {
-                        Text("Size")
-                            .font(.system(size: 13, weight: .semibold))
-                        Picker("Size", selection: $model.imageSize) {
-                            Text("512").tag(512)
-                            Text("768").tag(768)
-                            Text("1024").tag(1024)
-                        }
-                        .pickerStyle(.segmented)
-                        .controlSize(.large)
+                    Picker("Size", selection: $model.imageSize) {
+                        Text("512").tag(512)
+                        Text("768").tag(768)
+                        Text("1024").tag(1024)
+                    }
+                }
+                Section {
+                    Button("Generate") { model.askImage() }
+                        .modifier(ProminentAction())
+                        .disabled(model.imagePrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+                if model.toolKind == .image, let session = model.toolJob {
+                    Section("Progress") {
+                        JobConsole(session: session) { Task { await model.cancelTool() } }
                     }
                 }
             }
-            AccentButton(
-                title: "Generate",
-                systemImage: "sparkles",
-                enabled: !model.imagePrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ) {
-                model.askImage()
-            }
-            if model.toolKind == .image, let session = model.toolJob {
-                JobConsole(session: session) { Task { await model.cancelTool() } }
-            }
-            Spacer(minLength: 0)
+            .formStyle(.grouped)
+            .frame(minWidth: 340, idealWidth: 400, maxWidth: 460)
+            preview
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .navigationTitle("Images")
+        .flowSubtitle("The preview stays empty until a job returns a file.")
     }
 
-    private var canvas: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .fill(.regularMaterial)
-            if let image = preview {
+    @ViewBuilder
+    private var preview: some View {
+        if let image = rendered {
+            VStack(alignment: .leading, spacing: Space.sm) {
                 Image(nsImage: image)
                     .resizable()
                     .aspectRatio(contentMode: .fit)
-                    .padding(Space.lg)
-                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-            } else {
-                VStack(spacing: Space.md) {
-                    FlowMark()
-                        .frame(width: 72, height: 72)
-                    Text("Images land here")
-                        .font(.system(size: 22, weight: .semibold))
-                    Text("The preview stays empty until a job returns a file.")
-                        .font(.system(size: 14))
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                if let path = model.imagePath {
+                    Text(path)
+                        .font(.caption)
                         .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
                 }
+                Spacer(minLength: 0)
             }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .overlay(alignment: .bottomLeading) {
-            if let path = model.toolKind == .image ? model.imagePath : nil {
-                Text(path)
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(.secondary)
-                    .textSelection(.enabled)
-                    .lineLimit(1)
-                    .padding(Space.md)
-            }
+            .padding()
+        } else {
+            ContentUnavailableView(
+                "No image yet",
+                systemImage: "photo",
+                description: Text("Generate to put the result here.")
+            )
         }
     }
 
-    private var preview: NSImage? {
+    private var rendered: NSImage? {
         guard model.toolKind == .image else { return nil }
         if let path = model.imagePath, let image = NSImage(contentsOfFile: path) { return image }
         if let data = model.imageData, let image = NSImage(data: data) { return image }
