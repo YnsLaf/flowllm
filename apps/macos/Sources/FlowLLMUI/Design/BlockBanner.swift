@@ -1,17 +1,17 @@
 import SwiftUI
 
-/// Loading stand-in. The terminal's block-letter banner is not drawn yet.
+/// Loading stand-in. The terminal banner is not drawn.
 struct BlockBanner: View {
     var started: Date
     var playIntro: Bool
 
     var body: some View {
         let _ = (started, playIntro)
-        VStack(alignment: .leading, spacing: Space.xs) {
+        HStack(spacing: Space.sm) {
             FlowMark()
-                .frame(width: 44, height: 32)
-            Text("flowllm")
-                .font(.system(size: 13, weight: .medium))
+                .frame(width: 36, height: 36)
+            Text("Loading the model")
+                .font(.system(size: 14, weight: .medium))
                 .foregroundStyle(.secondary)
         }
         .accessibilityLabel("Loading")

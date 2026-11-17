@@ -39,7 +39,7 @@ If macOS blocks the app the first time you open a copy that was downloaded as a 
 
 Chat, the model library (resolve, confirm, download, optional prepare int4/int8, resume of a confirmed download after relaunch), images, self-test / tune / bench, reports, and the system page. Reports print numbers with the spelling stored in the JSON. A chart is drawn only for a numeric series the file actually contains.
 
-The sidebar mark, the loading mark, and the Dock icon are placeholders.
+The sidebar mark is a neutral “F” monogram until a logo exists. The Dock icon is still a plain rounded square.
 
 ## Windows and materials
 
@@ -50,7 +50,8 @@ The sidebar is a source list (`NavigationSplitView`, `.sidebar`), the same struc
 ## Known gaps
 
 - The logo is not drawn. The placeholder is temporary.
-- Screen snapshots are written by `swift test` to `apps/macos/build/snapshots/` and uploaded as the `flowllm-snapshots` artifact. Each PNG is named `<screen>-light.png` or `<screen>-dark.png` for `chat-empty`, `chat-thread`, `models`, `models-confirm`, `images`, `bench`, `reports`, `system`, `settings`, and `palette`. The footer on each image says the figures are a layout fixture, not measurements. The built app is the `FlowLLM-app` artifact.
+- Screen snapshots are written by `swift test` to `apps/macos/build/snapshots/` and uploaded as the `flowllm-snapshots` artifact. Each PNG is named `<screen>-light.png` or `<screen>-dark.png` for `chat-empty`, `chat-thread`, `models`, `models-confirm`, `images`, `bench`, `selftest`, `tune`, `jobs`, `reports`, `system`, `settings`, and `palette`. The footer on each image says the figures are a layout fixture, not measurements. The built app is the `FlowLLM-app` artifact.
+- Settings is in the sidebar and on the system Settings menu (⌘,). Self-test, Tune, and Downloads are their own sidebar pages. The models folder is passed as `FLOWLLM_MODELS` the next time the engine starts. A memory budget, when typed, only caps the fit badge.
 - Self-test, tune, bench, and image jobs warn that they can download, then start. They do not resolve a byte total first, because those routes do not name a single file the way `/v1/models/resolve` does. `big` sends `size` of `14b`, `32b`, or `moe`.
 - A download's path is whatever the job result reports. Resolve does not include a destination path.
 - One tool job at a time. A confirmed download can run beside it.

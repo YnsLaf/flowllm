@@ -12,7 +12,7 @@ struct FlowLLMApp: App {
             RootView()
                 .environment(model)
         }
-        .defaultSize(width: 1120, height: 740)
+        .defaultSize(width: 1200, height: 800)
         .commands {
             FlowCommands(model: model)
         }

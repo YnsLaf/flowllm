@@ -41,3 +41,93 @@ enum Motion {
         reduce ? nil : .easeOut(duration: 0.18)
     }
 }
+
+struct MaterialCard<Content: View>: View {
+    var content: Content
+
+    init(@ViewBuilder content: () -> Content) {
+        self.content = content()
+    }
+
+    var body: some View {
+        content
+            .padding(Space.md)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+}
+
+struct PageHeader: View {
+    var title: String
+    var subtitle: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.xs) {
+            Text(title)
+                .font(.system(size: 26, weight: .semibold))
+            if let subtitle, !subtitle.isEmpty {
+                Text(subtitle)
+                    .font(.system(size: 14))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+struct AccentButton: View {
+    var title: String
+    var systemImage: String?
+    var enabled: Bool = true
+    var action: () -> Void
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: Space.xs) {
+                if let systemImage {
+                    Image(systemName: systemImage)
+                        .symbolRenderingMode(.hierarchical)
+                }
+                Text(title)
+            }
+            .font(.system(size: 14, weight: .semibold))
+            .foregroundStyle(scheme == .dark ? Color.black : Color.white)
+            .padding(.horizontal, 18)
+            .padding(.vertical, 10)
+            .frame(minHeight: 36)
+            .background(Theme.accent(scheme), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+        .buttonStyle(PressStyle())
+        .opacity(enabled ? 1 : 0.38)
+        .disabled(!enabled)
+    }
+}
+
+struct PressStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.98 : 1)
+            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+    }
+}
+
+enum Known {
+    static func text(_ value: String?) -> String? {
+        guard let value else { return nil }
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty || trimmed == "—" || trimmed == "-" { return nil }
+        return trimmed
+    }
+}
+
+enum ModelTitle {
+    static func line(name: String, quant: String?) -> String {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let quant = Known.text(quant) else { return trimmed.isEmpty ? "Model" : trimmed }
+        if trimmed.isEmpty { return quant }
+        if trimmed.localizedCaseInsensitiveContains(quant) { return trimmed }
+        return "\(trimmed) · \(quant)"
+    }
+}

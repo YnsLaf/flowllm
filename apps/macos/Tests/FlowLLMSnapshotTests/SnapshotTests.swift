@@ -12,7 +12,7 @@ final class SnapshotTests: XCTestCase {
     /// Names written as `<name>-light.png` and `<name>-dark.png`.
     private static let screens = [
         "chat-empty", "chat-thread", "models", "models-confirm", "images",
-        "bench", "reports", "system", "settings", "palette",
+        "bench", "selftest", "tune", "jobs", "reports", "system", "settings", "palette",
     ]
 
     func testMainScreens() throws {
@@ -66,6 +66,10 @@ final class SnapshotTests: XCTestCase {
         )
         switch name {
         case "chat-empty":
+            model.catalog = SnapshotTestsData.catalog
+            model.conversations = [SnapshotTestsData.chat]
+            model.system = SnapshotTestsData.system
+            model.section = .chat
             try Self.capture(RootView().environment(model), scheme: scheme, to: url)
         case "chat-thread":
             model.conversations = [SnapshotTestsData.chat]
@@ -76,18 +80,33 @@ final class SnapshotTests: XCTestCase {
             try Self.capture(RootView().environment(model), scheme: scheme, to: url)
         case "models":
             model.catalog = SnapshotTestsData.catalog
+            model.system = SnapshotTestsData.system
             model.section = .models
             try Self.capture(RootView().environment(model), scheme: scheme, to: url)
         case "models-confirm":
             model.catalog = SnapshotTestsData.catalog
+            model.system = SnapshotTestsData.system
+            model.section = .models
             model.downloadOffer = SnapshotTestsData.offer
-            try Self.capture(DownloadSheet().environment(model), scheme: scheme, to: url)
+            try Self.capture(RootView().environment(model), scheme: scheme, to: url)
         case "images":
             model.section = .images
             model.imagePrompt = "a red fox in the snow"
             try Self.capture(RootView().environment(model), scheme: scheme, to: url)
         case "bench":
+            model.benchModel = SnapshotTestsData.local.ref
             model.section = .bench
+            try Self.capture(RootView().environment(model), scheme: scheme, to: url)
+        case "selftest":
+            model.section = .selftest
+            try Self.capture(RootView().environment(model), scheme: scheme, to: url)
+        case "tune":
+            model.tuneModel = SnapshotTestsData.local.ref
+            model.section = .tune
+            try Self.capture(RootView().environment(model), scheme: scheme, to: url)
+        case "jobs":
+            model.downloads = [SnapshotTestsData.download]
+            model.section = .jobs
             try Self.capture(RootView().environment(model), scheme: scheme, to: url)
         case "reports":
             model.reports = SnapshotTestsData.reports
@@ -100,7 +119,8 @@ final class SnapshotTests: XCTestCase {
             model.section = .system
             try Self.capture(RootView().environment(model), scheme: scheme, to: url)
         case "settings":
-            try Self.capture(SettingsView().environment(model), scheme: scheme, to: url)
+            model.section = .settings
+            try Self.capture(RootView().environment(model), scheme: scheme, to: url)
         case "palette":
             try Self.capture(CommandPalette().environment(model), scheme: scheme, to: url)
         default:
@@ -138,19 +158,20 @@ final class SnapshotTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: url.path), "\(name)-\(scheme) missing\n\(tail)")
     }
 
-    /// The app window is 1120×740 (`defaultSize` on the `WindowGroup`). The footer sits under it.
-    private static let windowSize = NSSize(width: 1120, height: 768)
+    /// The app window is 1200×800 (`defaultSize` on the `WindowGroup`).
+    private static let windowSize = NSSize(width: 1200, height: 800)
 
     /// ImageRenderer draws `NSViewRepresentable` as a yellow "unsupported" tile, so materials never appear.
     /// Behind-window vibrancy is composited by the window server. `cacheDisplay` and `screencapture -l`
     /// read the window's own buffer and miss that blur, so the shot is the on-screen rectangle: the glass
     /// over the desktop picture.
     private static func capture<V: View>(_ view: V, scheme: ColorScheme, to url: URL) throws {
-        let canvas = VStack(spacing: 0) {
-            view.frame(width: windowSize.width, height: 740)
+        let canvas = ZStack(alignment: .bottom) {
+            view.frame(width: windowSize.width, height: windowSize.height)
             Text("Layout fixture for review. Figures in this image are not measurements.")
                 .font(.system(size: 11))
-                .frame(maxWidth: .infinity, minHeight: 28, maxHeight: 28)
+                .frame(maxWidth: .infinity, minHeight: 22, maxHeight: 22)
+                .background(.ultraThinMaterial)
         }
         .frame(width: windowSize.width, height: windowSize.height)
         .preferredColorScheme(scheme)
@@ -337,7 +358,7 @@ final class SnapshotTests: XCTestCase {
     }
 
     private static func assertDistinctAndNotPlaceholder(_ urls: [URL]) throws {
-        XCTAssertEqual(urls.count, 20)
+        XCTAssertEqual(urls.count, Self.screens.count * 2)
         var seen: [String: Data] = [:]
         for url in urls {
             let data = try Data(contentsOf: url)
@@ -375,29 +396,50 @@ final class SnapshotTests: XCTestCase {
 
 @MainActor
 private enum SnapshotTestsData {
+    static let fourGB: Int64 = 4_294_967_296
+    static let sixteenGB: Int64 = 17_179_869_184
+    static let twentyGB: Int64 = 21_474_836_480
+
     static let local = LocalModel(
-        path: "/Users/example/FlowLLM/models/example",
-        ref: "/Users/example/FlowLLM/models/example",
-        name: "Example",
-        size: nil,
+        path: "/Users/example/FlowLLM/models/example-7b",
+        ref: "/Users/example/FlowLLM/models/example-7b",
+        name: "Example 7B Instruct",
+        size: fourGB,
         sizeSpelling: nil,
-        quant: nil,
-        backend: nil,
-        parameterCount: nil,
-        reportedFit: nil
+        quant: "Q4_K_M",
+        backend: "llama.cpp",
+        parameterCount: "7B",
+        reportedFit: "resident"
     )
 
     static let registry = RegistryModel(
-        repoID: "example/repo",
-        name: "Example repo",
-        parameterCount: nil,
-        quant: nil,
-        downloadSize: nil,
+        repoID: "example/example-7b",
+        name: "Example 7B Instruct",
+        parameterCount: "7B",
+        quant: "Q4_K_M",
+        downloadSize: fourGB,
         documentedSize: nil,
-        remainingBytes: nil,
+        remainingBytes: fourGB,
+        needsDownload: true,
+        targetPath: "/Users/example/FlowLLM/models/example-7b",
+        reportedFit: "resident",
+        prepareSupported: true,
+        prepareReason: nil,
+        fake: false,
+        kind: nil
+    )
+
+    static let larger = RegistryModel(
+        repoID: "example/example-32b",
+        name: "Example 32B Instruct",
+        parameterCount: "32B",
+        quant: "Q4_K_M",
+        downloadSize: twentyGB,
+        documentedSize: "19.85 GB",
+        remainingBytes: twentyGB,
         needsDownload: true,
         targetPath: nil,
-        reportedFit: nil,
+        reportedFit: "streamed",
         prepareSupported: true,
         prepareReason: nil,
         fake: false,
@@ -405,8 +447,20 @@ private enum SnapshotTestsData {
     )
 
     static var catalog: ModelCatalog {
-        ModelCatalog(local: [local], registry: [registry])
+        ModelCatalog(local: [local], registry: [registry, larger])
     }
+
+    static let download = DownloadRecord(
+        repoID: registry.repoID,
+        name: registry.name,
+        confirmed: true,
+        prepare: .none,
+        targetPath: registry.targetPath,
+        byteSize: fourGB,
+        state: .running,
+        jobID: "job",
+        updated: Date(timeIntervalSince1970: 1_763_000_000)
+    )
 
     static let chat = Conversation(
         id: "chat-1",
@@ -425,34 +479,39 @@ private enum SnapshotTestsData {
         name: registry.name,
         parameterCount: nil,
         quant: nil,
-        byteSize: nil,
+        byteSize: fourGB,
         sizeSpelling: nil,
-        diskNeeded: nil,
+        diskNeeded: fourGB,
         diskSpelling: nil,
-        targetPath: nil,
-        residence: .unknown,
-        diskFree: nil,
+        targetPath: "/Users/example/FlowLLM/models/example-7b",
+        residence: .resident,
+        diskFree: 40 * 1_073_741_824,
         prepare: .none,
         needsDownload: true,
         documentedSize: nil,
         prepareSupported: true,
         prepareReason: nil,
-        fake: true
+        fake: false
     )
 
     static var reports: [StoredReport] {
-        let json = try! JSONText.parse(#"{"id":"example","model":"Example","note":"no measured numbers"}"#)
+        let json = try! JSONText.parse(#"""
+        {"id":"example","model":"Example 7B","date":"2026-11-11T21:37:00Z","numbers":{"tokens_per_second":30.6,"environment":{"ram_total_bytes":17179869184}},"samples":[12.0,18.5,22.0,30.6]}
+        """#)
         return [StoredReport.decode(json, fallback: "example")].compactMap { $0 }
     }
 
     static let system = SystemSnapshot(
-        chip: nil,
-        memoryTotal: nil,
-        memoryFree: nil,
-        swapUsed: nil,
-        memoryPressure: nil,
-        thermal: nil,
-        diskFree: nil,
-        backends: [BackendStatus(id: "native", available: nil, reason: nil)]
+        chip: "Example chip",
+        memoryTotal: sixteenGB,
+        memoryFree: sixteenGB / 2,
+        swapUsed: 0,
+        memoryPressure: "normal",
+        thermal: #"{"source":"sysctl machdep.xcpm.cpu_thermal_level","value":0}"#,
+        diskFree: 40 * 1_073_741_824,
+        backends: [
+            BackendStatus(id: "native", available: true, reason: nil),
+            BackendStatus(id: "mlx", available: false, reason: "not installed"),
+        ]
     )
 }

@@ -13,9 +13,9 @@ enum Residence: String, Equatable, Sendable {
 
     var title: String {
         switch self {
-        case .resident: "Resident"
-        case .streamed: "Streamed"
-        case .unknown: "—"
+        case .resident: "Fits in RAM"
+        case .streamed: "Streams from disk"
+        case .unknown: "Unknown"
         }
     }
 

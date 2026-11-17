@@ -2,7 +2,6 @@ import SwiftUI
 
 struct CommandPalette: View {
     @Environment(AppModel.self) private var model
-    @Environment(\.openSettings) private var openSettings
     @State private var query = ""
     @State private var index = 0
     @FocusState private var focused: Bool
@@ -90,7 +89,7 @@ struct CommandPalette: View {
     }
 
     private var commands: [PaletteCommand] {
-        var items: [PaletteCommand] = AppSection.allCases.map { section in
+        var items: [PaletteCommand] = AppSection.allCases.filter { $0 != .settings }.map { section in
             PaletteCommand(id: section.rawValue, title: section.title, shortcut: section.shortcutLabel, group: "Navigate") {
                 model.section = section
                 model.palettePresented = false
@@ -114,8 +113,8 @@ struct CommandPalette: View {
             model.requestedFocus = .modelSearch
         })
         items.append(PaletteCommand(id: "settings", title: "Settings", shortcut: "⌘,", group: "App") {
+            model.section = .settings
             model.palettePresented = false
-            openSettings()
         })
         items.append(PaletteCommand(id: "restart", title: "Restart engine", shortcut: "", group: "App") {
             model.palettePresented = false

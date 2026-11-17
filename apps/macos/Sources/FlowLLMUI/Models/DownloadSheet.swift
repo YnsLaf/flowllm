@@ -60,11 +60,11 @@ struct DownloadSheet: View {
                     Spacer()
                     Button("Cancel") { model.dismissOffer() }
                         .keyboardShortcut(.cancelAction)
-                    Button("Download") {
+                        .controlSize(.large)
+                    AccentButton(title: "Download", systemImage: "arrow.down", enabled: offer.canConfirm) {
                         Task { await model.confirmDownload(prepare: prepare) }
                     }
                     .keyboardShortcut(.defaultAction)
-                    .disabled(!offer.canConfirm)
                 }
             }
             .padding(Space.lg)
@@ -75,15 +75,16 @@ struct DownloadSheet: View {
 
     private func facts(_ offer: DownloadOffer) -> some View {
         VStack(alignment: .leading, spacing: Space.xs) {
-            fact("Download", offer.sizeText)
-            if let documented = offer.documentedSize {
+            if let size = Known.text(offer.sizeText) { fact("Download", size) }
+            if let documented = Known.text(offer.documentedSize), documented != offer.sizeText {
                 fact("Registry", documented)
             }
-            fact("Remaining", offer.remainingText)
+            if let remaining = Known.text(offer.remainingText) { fact("Remaining", remaining) }
             fact("Target", offer.targetPath ?? "Reported when the download finishes")
-            if let quant = offer.quant { fact("Quant", quant) }
-            if let count = offer.parameterCount { fact("Params", count) }
+            if let quant = Known.text(offer.quant) { fact("Quant", quant) }
+            if let count = Known.text(offer.parameterCount) { fact("Params", count) }
             if let free = offer.diskFree { fact("Disk free", ByteFormat.string(from: free)) }
+            if offer.residence != .unknown { fact("Fit", offer.residence.title) }
         }
     }
 

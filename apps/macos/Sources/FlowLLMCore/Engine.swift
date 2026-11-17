@@ -231,11 +231,11 @@ actor EngineSupervisor {
         eventsStream
     }
 
-    func start(python: URL, fakeEngine: Bool) async {
+    func start(python: URL, fakeEngine: Bool, modelsPath: String) async {
         attempt = 0
         handle.prepareForLaunch()
         do {
-            try await launch(python: python, fakeEngine: fakeEngine)
+            try await launch(python: python, fakeEngine: fakeEngine, modelsPath: modelsPath)
         } catch {
             sink.yield(.failed(error.localizedDescription))
         }
@@ -252,7 +252,7 @@ actor EngineSupervisor {
         process = nil
     }
 
-    private func launch(python: URL, fakeEngine: Bool) async throws {
+    private func launch(python: URL, fakeEngine: Bool, modelsPath: String) async throws {
         guard FileManager.default.isExecutableFile(atPath: python.path) else {
             throw EngineError.missingPython(python.path)
         }
@@ -261,6 +261,12 @@ actor EngineSupervisor {
         let process = Process()
         process.executableURL = python
         process.arguments = ServeCommand.arguments(token: token, fakeEngine: fakeEngine)
+        var environment = ProcessInfo.processInfo.environment
+        let folder = (modelsPath as NSString).expandingTildeInPath
+        if !folder.isEmpty {
+            environment["FLOWLLM_MODELS"] = folder
+        }
+        process.environment = environment
         let output = Pipe()
         let errors = Pipe()
         process.standardOutput = output
@@ -296,7 +302,7 @@ actor EngineSupervisor {
             fakeEngine: fakeEngine
         )
         sink.yield(.ready(session))
-        watch(process, python: python, fakeEngine: fakeEngine)
+        watch(process, python: python, fakeEngine: fakeEngine, modelsPath: modelsPath)
     }
 
     private func drain(_ handle: FileHandle) {
@@ -318,7 +324,7 @@ actor EngineSupervisor {
         }
     }
 
-    private func watch(_ process: Process, python: URL, fakeEngine: Bool) {
+    private func watch(_ process: Process, python: URL, fakeEngine: Bool, modelsPath: String) {
         watch?.cancel()
         watch = Task {
             while !Task.isCancelled {
@@ -327,7 +333,7 @@ actor EngineSupervisor {
                 }
                 if !process.isRunning {
                     let status = process.terminationStatus
-                    await self.exited(status: status, python: python, fakeEngine: fakeEngine)
+                    await self.exited(status: status, python: python, fakeEngine: fakeEngine, modelsPath: modelsPath)
                     return
                 }
                 try? await Task.sleep(nanoseconds: 200_000_000)
@@ -335,7 +341,7 @@ actor EngineSupervisor {
         }
     }
 
-    private func exited(status: Int32, python: URL, fakeEngine: Bool) async {
+    private func exited(status: Int32, python: URL, fakeEngine: Bool, modelsPath: String) async {
         guard ready, !handle.isShuttingDown else { return }
         ready = false
         attempt += 1
@@ -347,7 +353,7 @@ actor EngineSupervisor {
         try? await Task.sleep(nanoseconds: RestartPolicy.delayNanoseconds(attempt: attempt))
         guard !handle.isShuttingDown else { return }
         do {
-            try await launch(python: python, fakeEngine: fakeEngine)
+            try await launch(python: python, fakeEngine: fakeEngine, modelsPath: modelsPath)
         } catch {
             sink.yield(.failed(error.localizedDescription))
         }

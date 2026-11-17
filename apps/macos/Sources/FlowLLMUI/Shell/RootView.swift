@@ -5,6 +5,7 @@ public struct RootView: View {
 
     @Environment(AppModel.self) private var model
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var focus: FocusField?
 
     public var body: some View {
@@ -12,7 +13,8 @@ public struct RootView: View {
         ZStack {
             WindowBackground()
             NavigationSplitView {
-                SidebarView(focus: $focus)
+                SidebarView()
+                    .navigationSplitViewColumnWidth(min: 220, ideal: 248, max: 300)
             } detail: {
                 VStack(spacing: 0) {
                     if model.phase != .ready {
@@ -21,21 +23,30 @@ public struct RootView: View {
                     detail
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
+                .background(Color.clear)
             }
             .navigationSplitViewStyle(.balanced)
+            .background(Color.clear)
             if model.palettePresented {
                 CommandPalette()
             }
         }
         .background(WindowChrome())
         .tint(Theme.accent(scheme))
-        .frame(minWidth: 880, minHeight: 600)
+        .frame(minWidth: 960, minHeight: 640)
         .toolbar { toolbar }
+        .toolbarBackground(.clear, for: .windowToolbar)
+        .modifier(AppearanceGate(preference: model.settings.appearance))
         .onAppear { model.boot() }
         .onChange(of: model.requestedFocus) { _, field in
             if let field {
                 focus = field
                 model.requestedFocus = nil
+            }
+        }
+        .onChange(of: model.section) { _, _ in
+            if !reduceMotion {
+                withAnimation(.easeOut(duration: 0.18)) {}
             }
         }
         .sheet(isPresented: Binding(
@@ -85,10 +96,18 @@ public struct RootView: View {
             ImageStudioView()
         case .bench:
             BenchView()
+        case .selftest:
+            SelfTestView()
+        case .tune:
+            TuneView()
         case .reports:
             ReportsView()
         case .system:
             SystemView()
+        case .jobs:
+            JobsView()
+        case .settings:
+            SettingsView()
         }
     }
 
@@ -103,7 +122,14 @@ public struct RootView: View {
                 modelMenu
             }
             ToolbarItem(placement: .automatic) {
-                Button("New Chat") { Task { await model.newChat() } }
+                Button {
+                    Task { await model.newChat() }
+                } label: {
+                    Label("New Chat", systemImage: "square.and.pencil")
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(Theme.accent(scheme))
+                .controlSize(.large)
             }
         }
     }
@@ -111,36 +137,47 @@ public struct RootView: View {
     private var modelMenu: some View {
         @Bindable var model = model
         return Picker("Model", selection: $model.selectedModel) {
-            Text("No model").tag("")
+            Text("Choose a model").tag("")
             ForEach(model.catalog.local) { item in
-                Text(item.pickerTitle).tag(item.ref)
+                Text(ModelTitle.line(name: item.pickerTitle, quant: item.quant)).tag(item.ref)
             }
         }
         .pickerStyle(.menu)
-        .frame(maxWidth: 280)
+        .controlSize(.large)
+        .frame(minWidth: 180, maxWidth: 320)
     }
 
     private var engineBanner: some View {
-        HStack(alignment: .firstTextBaseline, spacing: Space.sm) {
-            if model.phase == .starting {
-                LogoProgressRing(fraction: nil, indeterminate: true)
-                    .frame(width: 22, height: 22)
-            }
+        HStack(spacing: Space.sm) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(model.phase == .starting ? "Starting the engine" : "The engine is not running")
-                    .font(.system(size: 12, weight: .semibold))
-                Text(model.engineError ?? model.commandLine)
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
-                    .textSelection(.enabled)
+                    .font(.system(size: 13, weight: .semibold))
+                if let error = Known.text(model.engineError) {
+                    Text(error)
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
             }
             Spacer()
             Button("Restart") { model.restartEngine() }
+                .controlSize(.large)
         }
-        .padding(.horizontal, Space.md)
-        .padding(.vertical, Space.xs)
-        .background(.ultraThinMaterial)
+        .padding(.horizontal, Space.lg)
+        .padding(.vertical, Space.sm)
+        .background(.regularMaterial)
+    }
+}
+
+struct AppearanceGate: ViewModifier {
+    var preference: AppearancePreference
+
+    func body(content: Content) -> some View {
+        if let scheme = preference.colorScheme {
+            content.preferredColorScheme(scheme)
+        } else {
+            content
+        }
     }
 }
 
@@ -184,6 +221,9 @@ public struct FlowCommands: Commands {
                 .keyboardShortcut("5", modifiers: .command)
             Button("System") { model.section = .system }
                 .keyboardShortcut("6", modifiers: .command)
+            Button("Self-test") { model.section = .selftest }
+            Button("Tune") { model.section = .tune }
+            Button("Downloads") { model.section = .jobs }
         }
     }
 }
@@ -195,13 +235,15 @@ struct RenameSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Space.md) {
             Text("Rename")
-                .font(.system(size: 15, weight: .semibold))
+                .font(.system(size: 18, weight: .semibold))
             TextField("Title", text: $title)
                 .textFieldStyle(.roundedBorder)
+                .controlSize(.large)
             HStack {
                 Spacer()
                 Button("Cancel") { model.renameTarget = nil }
                     .keyboardShortcut(.cancelAction)
+                    .controlSize(.large)
                 Button("Save") {
                     if let id = model.renameTarget {
                         let next = title
@@ -210,10 +252,11 @@ struct RenameSheet: View {
                     }
                 }
                 .keyboardShortcut(.defaultAction)
+                .controlSize(.large)
             }
         }
         .padding(Space.lg)
-        .frame(width: 360)
+        .frame(width: 420)
         .onAppear {
             title = model.conversations.first { $0.id == model.renameTarget }?.title ?? ""
         }

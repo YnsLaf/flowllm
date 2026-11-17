@@ -97,19 +97,21 @@ public final class AppModel {
         phase = .starting
         let python = settings.pythonURL
         let fake = settings.fakeEngine
-        Task { await engines.start(python: python, fakeEngine: fake) }
+        let models = settings.modelsPath
+        Task { await engines.start(python: python, fakeEngine: fake, modelsPath: models) }
     }
 
     func restartEngine() {
         let python = settings.pythonURL
         let fake = settings.fakeEngine
+        let models = settings.modelsPath
         commandLine = ServeCommand.display(python: python.path, fakeEngine: fake)
         phase = .starting
         engineError = nil
         client = nil
         Task {
             await engines.stop()
-            await engines.start(python: python, fakeEngine: fake)
+            await engines.start(python: python, fakeEngine: fake, modelsPath: models)
         }
     }
 
@@ -191,12 +193,27 @@ public final class AppModel {
         return ByteFormat.string(from: sum) + partial
     }
 
+    /// Server memory, capped by the budget in Settings when the user set one.
+    /// The system page still shows the server's own total.
+    var memoryCeiling: Int64? {
+        switch (system.memoryTotal, settings.memoryBudgetBytes) {
+        case let (reported?, budget?):
+            min(reported, budget)
+        case let (reported?, nil):
+            reported
+        case let (nil, budget?):
+            budget
+        default:
+            nil
+        }
+    }
+
     func residence(for model: RegistryModel) -> Residence {
-        model.residence(memoryTotal: system.memoryTotal)
+        model.residence(memoryTotal: memoryCeiling)
     }
 
     func residence(for model: LocalModel) -> Residence {
-        Residence.resolve(reported: model.reportedFit, byteSize: model.size, memoryTotal: system.memoryTotal)
+        Residence.resolve(reported: model.reportedFit, byteSize: model.size, memoryTotal: memoryCeiling)
     }
 
     func saveSettings() {

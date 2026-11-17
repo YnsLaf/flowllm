@@ -14,6 +14,9 @@ extension AppModel {
             if !selectedModel.isEmpty, !fresh.local.contains(where: { $0.path == selectedModel }), path == nil {
                 selectedModel = ""
             }
+            if selectedModel.isEmpty, fresh.local.contains(where: { $0.ref == settings.defaultModel }) {
+                selectedModel = settings.defaultModel
+            }
             libraryError = nil
         } catch {
             libraryError = error.localizedDescription
@@ -59,7 +62,11 @@ extension AppModel {
         do {
             let resolved = try await client.resolve(id: item.repoID)
             lookup = .found(resolved)
-            downloadOffer = resolved.offer(memoryTotal: system.memoryTotal, diskFree: system.diskFree)
+            var offer = resolved.offer(memoryTotal: memoryCeiling, diskFree: system.diskFree)
+            if resolved.prepareSupported, settings.defaultPrepare != .none {
+                offer.prepare = settings.defaultPrepare
+            }
+            downloadOffer = offer
             libraryError = nil
         } catch {
             lookup = .failed(error.localizedDescription)

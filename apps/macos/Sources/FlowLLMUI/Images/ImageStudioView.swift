@@ -6,67 +6,107 @@ struct ImageStudioView: View {
 
     var body: some View {
         @Bindable var model = model
-        ScrollView {
-            VStack(alignment: .leading, spacing: Space.lg) {
-                Text("Images")
-                    .font(.system(size: 20, weight: .semibold))
-                Text("Qwen-Image through the server. Nothing is fetched until you confirm.")
-                    .font(.system(size: 13))
-                    .foregroundStyle(.secondary)
-                TextField("Prompt", text: $model.imagePrompt, axis: .vertical)
-                    .lineLimit(3...6)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 14))
-                    .padding(Space.sm)
-                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(Color.primary.opacity(0.08), lineWidth: 1))
-                HStack(spacing: Space.lg) {
-                    Stepper(value: $model.imageSteps, in: 1...80) {
-                        Text("Steps  \(model.imageSteps)")
-                            .font(.system(size: 13, design: .monospaced))
+        HStack(alignment: .top, spacing: Space.md) {
+            form
+                .frame(width: 400)
+            canvas
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .padding(Space.lg)
+    }
+
+    private var form: some View {
+        @Bindable var model = model
+        return VStack(alignment: .leading, spacing: Space.md) {
+            PageHeader(title: "Images", subtitle: "Qwen-Image through the server. A download, if one is needed, waits for you to confirm.")
+            TextField("Describe the image", text: $model.imagePrompt, axis: .vertical)
+                .lineLimit(6...12)
+                .textFieldStyle(.plain)
+                .font(.system(size: 15))
+                .padding(Space.md)
+                .frame(minHeight: 160, alignment: .topLeading)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            MaterialCard {
+                VStack(alignment: .leading, spacing: Space.md) {
+                    VStack(alignment: .leading, spacing: Space.xs) {
+                        Text("Steps")
+                            .font(.system(size: 13, weight: .semibold))
+                        Stepper(value: $model.imageSteps, in: 1...80) {
+                            Text("\(model.imageSteps)")
+                                .font(.system(size: 20, weight: .semibold))
+                                .monospacedDigit()
+                        }
+                        .controlSize(.large)
+                        Text("Sent with the request. The command default is 20.")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
                     }
-                    .help("Sent as the request. The command line default is 20.")
-                    Picker("Size", selection: $model.imageSize) {
-                        Text("512").tag(512)
-                        Text("768").tag(768)
-                        Text("1024").tag(1024)
+                    VStack(alignment: .leading, spacing: Space.xs) {
+                        Text("Size")
+                            .font(.system(size: 13, weight: .semibold))
+                        Picker("Size", selection: $model.imageSize) {
+                            Text("512").tag(512)
+                            Text("768").tag(768)
+                            Text("1024").tag(1024)
+                        }
+                        .pickerStyle(.segmented)
+                        .controlSize(.large)
                     }
-                    .pickerStyle(.segmented)
-                    .frame(width: 220)
-                    Spacer()
-                    Button("Generate") { model.askImage() }
-                        .disabled(model.imagePrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
-                if model.toolKind == .image, let session = model.toolJob {
-                    JobConsole(session: session) { Task { await model.cancelTool() } }
-                }
-                result
             }
-            .padding(Space.lg)
-            .frame(maxWidth: 760, alignment: .leading)
+            AccentButton(
+                title: "Generate",
+                systemImage: "sparkles",
+                enabled: !model.imagePrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ) {
+                model.askImage()
+            }
+            if model.toolKind == .image, let session = model.toolJob {
+                JobConsole(session: session) { Task { await model.cancelTool() } }
+            }
+            Spacer(minLength: 0)
         }
     }
 
-    @ViewBuilder
-    private var result: some View {
-        if model.toolKind == .image, let path = model.imagePath, let image = NSImage(contentsOfFile: path) {
-            VStack(alignment: .leading, spacing: Space.xs) {
+    private var canvas: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .fill(.regularMaterial)
+            if let image = preview {
                 Image(nsImage: image)
                     .resizable()
                     .aspectRatio(contentMode: .fit)
-                    .frame(maxWidth: 512)
-                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .padding(Space.lg)
+                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            } else {
+                VStack(spacing: Space.md) {
+                    FlowMark()
+                        .frame(width: 72, height: 72)
+                    Text("Images land here")
+                        .font(.system(size: 22, weight: .semibold))
+                    Text("The preview stays empty until a job returns a file.")
+                        .font(.system(size: 14))
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .overlay(alignment: .bottomLeading) {
+            if let path = model.toolKind == .image ? model.imagePath : nil {
                 Text(path)
                     .font(.system(size: 11, design: .monospaced))
                     .foregroundStyle(.secondary)
                     .textSelection(.enabled)
+                    .lineLimit(1)
+                    .padding(Space.md)
             }
-        } else if model.toolKind == .image, let data = model.imageData, let image = NSImage(data: data) {
-            Image(nsImage: image)
-                .resizable()
-                .aspectRatio(contentMode: .fit)
-                .frame(maxWidth: 512)
-                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
+    }
+
+    private var preview: NSImage? {
+        guard model.toolKind == .image else { return nil }
+        if let path = model.imagePath, let image = NSImage(contentsOfFile: path) { return image }
+        if let data = model.imageData, let image = NSImage(data: data) { return image }
+        return nil
     }
 }

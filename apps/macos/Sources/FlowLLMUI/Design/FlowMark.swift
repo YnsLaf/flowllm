@@ -1,21 +1,20 @@
 import SwiftUI
 
-/// Neutral stand-in. The flowllm mark is not drawn here; it will replace
-/// this rounded rectangle when the logo is ready.
+/// Neutral monogram until the logo exists. It is a letter, not the brand mark.
 struct FlowMark: View {
-    var barsOnly = false
-    var highlight: Double? = nil
-    var ink: Color = .secondary
-
     var body: some View {
-        RoundedRectangle(cornerRadius: barsOnly ? 2 : 6, style: .continuous)
-            .stroke(ink.opacity(0.55), lineWidth: barsOnly ? 1 : 1.5)
-            .background(
-                RoundedRectangle(cornerRadius: barsOnly ? 2 : 6, style: .continuous)
-                    .fill(Color.primary.opacity(0.04))
-            )
-            .opacity(highlight == nil ? 1 : 0.72)
-            .accessibilityLabel("Placeholder")
+        GeometryReader { geo in
+            let side = min(geo.size.width, geo.size.height)
+            ZStack {
+                RoundedRectangle(cornerRadius: side * 0.28, style: .continuous)
+                    .fill(Color.primary.opacity(0.08))
+                Text("F")
+                    .font(.system(size: side * 0.52, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.primary)
+            }
+            .frame(width: geo.size.width, height: geo.size.height)
+        }
+        .accessibilityLabel("FlowLLM")
     }
 }
 
@@ -23,8 +22,7 @@ struct Wordmark: View {
     var size: CGFloat = 15
 
     var body: some View {
-        Text("flowllm")
+        Text("FlowLLM")
             .font(.system(size: size, weight: .semibold))
-            .tracking(0.2)
     }
 }

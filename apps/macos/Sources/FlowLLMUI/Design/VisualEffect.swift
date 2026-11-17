@@ -56,6 +56,31 @@ struct WindowChrome: NSViewRepresentable {
         window.titleVisibility = .hidden
         window.isMovableByWindowBackground = true
         window.title = "FlowLLM"
+        quiet(window.contentView)
+    }
+
+    /// NavigationSplitView paints an opaque well over the visual-effect view,
+    /// which is why the window read as flat dark grey. Scrollers and the
+    /// divider are cleared; materials are left alone.
+    private static func quiet(_ view: NSView?) {
+        guard let view else { return }
+        let name = NSStringFromClass(type(of: view))
+        if let scroll = view as? NSScrollView {
+            scroll.drawsBackground = false
+        }
+        if let clip = view as? NSClipView {
+            clip.drawsBackground = false
+        }
+        if name.contains("Divider") {
+            view.alphaValue = 0
+        }
+        if name.contains("NSSplitView") || name.contains("Titlebar") || name.contains("NSThemeFrame") {
+            view.wantsLayer = true
+            view.layer?.backgroundColor = NSColor.clear.cgColor
+        }
+        for child in view.subviews {
+            quiet(child)
+        }
     }
 }
 

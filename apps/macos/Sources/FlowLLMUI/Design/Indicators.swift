@@ -22,7 +22,7 @@ struct LogoProgressRing: View {
                         .stroke(Theme.accent(scheme), style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
                         .rotationEffect(.degrees(-90))
                 }
-                FlowMark(highlight: indeterminate && !reduceMotion ? time : nil)
+                FlowMark()
                     .padding(lineWidth + 3)
                 if indeterminate && !reduceMotion {
                     settle(time: time)
