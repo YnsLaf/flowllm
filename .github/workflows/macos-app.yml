@@ -1,0 +1,31 @@
+name: macOS app
+
+on:
+  push:
+    paths:
+      - "apps/macos/**"
+      - ".github/workflows/macos-app.yml"
+      - "docs/app.md"
+  pull_request:
+    paths:
+      - "apps/macos/**"
+      - ".github/workflows/macos-app.yml"
+      - "docs/app.md"
+
+jobs:
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Swift version
+        run: swift --version
+      - name: Unit tests
+        working-directory: apps/macos
+        run: swift test
+      - name: Build FlowLLM.app
+        working-directory: apps/macos
+        run: make app
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FlowLLM-app
+          path: apps/macos/build/FlowLLM.app
