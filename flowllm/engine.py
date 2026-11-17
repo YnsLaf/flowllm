@@ -680,9 +680,9 @@ class FlowLLM:
             kwargs["past_key_values"] = make_int8_cache(self.model.config, bits=self.kv_bits)
 
         self._kick_first_disk()
-        import warnings
+        from .download import quiet_libraries
 
-        warnings.filterwarnings("ignore", message=".*generation flags are not valid.*")
+        quiet_libraries()
         if not stream:
             with torch.no_grad():
                 output = self.model.generate(**kwargs)
