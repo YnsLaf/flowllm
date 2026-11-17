@@ -67,7 +67,7 @@ def run_command(argv: list[str]) -> int:
         return 1
 
 
-COMMANDS = ("info", "prepare", "plan", "chat", "image", "predictor", "bench", "mps-check", "selftest", "pull", "tune")
+COMMANDS = ("info", "prepare", "plan", "chat", "image", "predictor", "bench", "mps-check", "selftest", "pull", "tune", "serve")
 
 
 class _Parser(argparse.ArgumentParser):
@@ -240,6 +240,17 @@ def build_parser() -> _Parser:
     tune.add_argument("--tokens", type=int, default=8)
     tune.add_argument("--min-agreement", type=float, default=0.9)
     tune.set_defaults(func=cmd_tune)
+
+    serve = sub.add_parser("serve", parents=[common], help="local API for the macOS app, on 127.0.0.1 only")
+    serve.add_argument("--port", type=int, default=0, help="0 picks a free port; the chosen port is printed as JSON")
+    serve.add_argument("--token", required=True, help="bearer token; every request must send it")
+    serve.add_argument(
+        "--fake-engine",
+        action="store_true",
+        help="do not load a model or contact the hub; tokens and download events are labeled fake",
+    )
+    serve.add_argument("--host", default="127.0.0.1", help="only 127.0.0.1 is accepted")
+    serve.set_defaults(func=cmd_serve)
     return parser
 
 
@@ -894,6 +905,31 @@ def resolve_model(source: str, quant: str | None, out) -> Path:
     dest.parent.mkdir(parents=True, exist_ok=True)
     prepare(str(origin), dest, quant=quant, console=out)
     return dest
+
+
+def cmd_serve(args) -> int:
+    """Start the local API. Errors go to stderr so stdout stays the one ready line."""
+    if args.host not in {"127.0.0.1", "localhost"}:
+        sys.stderr.write("flowllm serve listens on 127.0.0.1 only\n")
+        return 2
+    if not str(args.token).strip():
+        sys.stderr.write("flowllm serve needs a non-empty --token\n")
+        return 2
+    try:
+        from .server.serve import run
+    except ModuleNotFoundError as exc:
+        sys.stderr.write("flowllm serve needs the app extra: pip install 'flowllm[app]'\n")
+        sys.stderr.write(f"{exc}\n")
+        return 1
+    try:
+        return run(port=args.port, token=args.token, fake_engine=bool(args.fake_engine))
+    except Exception as exc:
+        sys.stderr.write(f"error: {exc}\n")
+        if args.debug:
+            import traceback
+
+            traceback.print_exc()
+        return 1
 
 
 def parse_bytes(text: str) -> int:

@@ -50,7 +50,9 @@ Issues = "https://github.com/YnsLaf/flowllm/issues"
 Author = "https://github.com/YnsLaf"
 
 [project.optional-dependencies]
-dev = ["pytest>=8"]
+dev = ["pytest>=8", "httpx>=0.27"]
+# The macOS app talks to `flowllm serve`. Starlette stays out of `import flowllm`.
+app = ["starlette>=0.37", "uvicorn>=0.30"]
 llamacpp = ["llama-cpp-python>=0.3"]
 # mlx-lm 0.30+ needs transformers 5; the flowllm engine needs transformers 4.
 mlx = ["mlx>=0.20", "mlx-lm==0.29.1"]
