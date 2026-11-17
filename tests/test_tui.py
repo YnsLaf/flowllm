@@ -128,6 +128,16 @@ def image_app(monkeypatch):
     return flow
 
 
+def test_a_tick_after_the_banner_is_gone_does_nothing(app):
+    async def scenario():
+        async with app.run_test(size=(110, 40)) as pilot:
+            await pilot.pause(0.05)
+            app.query_one("#banner").remove()
+            app._tick()
+
+    asyncio.run(scenario())
+
+
 def test_an_image_model_is_listed_and_draws_outside(image_app):
     async def scenario():
         async with image_app.run_test(size=(110, 40)) as pilot:

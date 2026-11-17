@@ -34,7 +34,25 @@ def prepare(
 
     ``source`` is a Hugging Face repo id or a directory from ``save_pretrained``.
     ``quant`` is ``None``, ``"int8"``, or ``"int4"``.
+
+    A local directory with ``model.safetensors.index.json`` is converted one
+    layer at a time, so a sharded 14B or 32B checkpoint is not loaded whole.
+    A single-file checkpoint still goes through the loader below.
     """
+    source_path = Path(source).expanduser()
+    if source_path.is_dir() and (source_path / "model.safetensors.index.json").is_file():
+        from .prepare_layers import prepare_layers
+
+        return prepare_layers(
+            source,
+            out_dir,
+            quant=quant,
+            storage_dtype=storage_dtype,
+            trust_remote_code=trust_remote_code,
+            on_shard=on_shard,
+            console=console,
+        ).manifest
+
     out = Path(out_dir)
     if out.exists():
         shutil.rmtree(out)
