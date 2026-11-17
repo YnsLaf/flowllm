@@ -44,7 +44,7 @@ struct DownloadSheet: View {
                     Button("Download") {
                         Task { await model.confirmDownload(prepare: prepare) }
                     }
-                    .modifier(ProminentAction())
+                    .primaryAction()
                     .disabled(!offer.canConfirm)
                     .keyboardShortcut(.defaultAction)
                     Button("Cancel") { model.dismissOffer() }

@@ -28,7 +28,7 @@ struct ImageStudioView: View {
                 }
                 Section {
                     Button("Generate") { model.askImage() }
-                        .modifier(ProminentAction())
+                        .primaryAction()
                         .disabled(model.imagePrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
                 if model.toolKind == .image, let session = model.toolJob {

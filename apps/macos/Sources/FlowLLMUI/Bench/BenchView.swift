@@ -1,3 +1,4 @@
+import Charts
 import SwiftUI
 
 struct BenchView: View {
@@ -17,8 +18,14 @@ struct BenchView: View {
             }
             Section {
                 Button("Run benchmark") { model.askBench() }
-                    .modifier(ProminentAction())
+                    .primaryAction()
                     .disabled(model.benchModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+            Section("Results") {
+                PlaceholderChart()
+                if model.toolKind == .bench, let result = model.toolJob?.result, let report = StoredReport.decode(result, fallback: "bench") {
+                    ReportBody(report: report)
+                }
             }
             if model.toolKind == .bench, let session = model.toolJob {
                 Section("Progress") {
@@ -46,6 +53,7 @@ struct BenchView: View {
         }
         .formStyle(.grouped)
         .scrollContentBackground(.hidden)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .navigationTitle("Bench")
     }
 
@@ -83,7 +91,7 @@ struct SelfTestView: View {
             }
             Section {
                 Button("Run self-test") { model.askSelfTest() }
-                    .modifier(ProminentAction())
+                    .primaryAction()
             }
             if model.toolKind == .selftest, let session = model.toolJob {
                 Section("Progress") {
@@ -110,8 +118,11 @@ struct TuneView: View {
             }
             Section {
                 Button("Tune") { model.askTune() }
-                    .modifier(ProminentAction())
+                    .primaryAction()
                     .disabled(model.tuneModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+            Section("Results") {
+                PlaceholderChart()
             }
             if model.toolKind == .tune, let session = model.toolJob {
                 Section("Progress") {
@@ -121,6 +132,7 @@ struct TuneView: View {
         }
         .formStyle(.grouped)
         .scrollContentBackground(.hidden)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .navigationTitle("Tune")
     }
 }
@@ -147,4 +159,24 @@ private struct ModelField: View {
 
 private func modelField(title: String, text: Binding<String>) -> some View {
     ModelField(title: title, text: text)
+}
+
+/// Empty axes. A real series replaces this after a job returns numbers.
+struct PlaceholderChart: View {
+    var body: some View {
+        Chart {
+            PointMark(x: .value("Run", 0), y: .value("tok/s", 0))
+                .opacity(0)
+        }
+        .chartXScale(domain: 0...4)
+        .chartYScale(domain: 0...40)
+        .chartXAxisLabel("Run")
+        .chartYAxisLabel("tok/s")
+        .frame(maxWidth: .infinity)
+        .frame(height: 200)
+        .overlay {
+            Text("No results yet")
+                .foregroundStyle(.secondary)
+        }
+    }
 }

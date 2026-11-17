@@ -100,7 +100,7 @@ struct ModelLibraryView: View {
         let title = busy ? "Downloading" : (item.needsDownload ? "Download" : "On this Mac")
         if prominent {
             Button(title) { Task { await model.presentDownload(item) } }
-                .modifier(ProminentAction())
+                .primaryAction()
                 .disabled(busy || !item.needsDownload)
         } else {
             Button(title) { Task { await model.presentDownload(item) } }

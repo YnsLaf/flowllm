@@ -32,11 +32,10 @@ struct SidebarView: View {
             }
         }
         .listStyle(.sidebar)
-        .scrollContentBackground(.hidden)
         .symbolRenderingMode(.hierarchical)
         .searchable(text: $model.chatQuery, placement: .sidebar, prompt: "Search chats")
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            VStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 4) {
                 DownloadFooter()
                 Button {
                     openSettings()
@@ -46,9 +45,10 @@ struct SidebarView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .buttonStyle(.borderless)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
             }
+            .padding(.horizontal, 12)
+            .padding(.top, 8)
+            .padding(.bottom, 16)
         }
     }
 

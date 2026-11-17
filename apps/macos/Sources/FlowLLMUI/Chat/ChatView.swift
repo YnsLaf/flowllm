@@ -68,13 +68,16 @@ struct ChatView: View {
     }
 
     private var suggestionsRow: some View {
-        VStack {
-            Spacer()
-            if model.catalog.local.isEmpty {
-                Button("Choose a model") { model.section = .models }
-                    .modifier(ProminentAction())
-                    .padding(.bottom, Space.md)
-            }
+        VStack(spacing: Space.md) {
+            Spacer(minLength: Space.lg)
+            Text("What do you want to run?")
+                .font(.largeTitle.weight(.semibold))
+            Text("Pick a model on this Mac, then send a message. Speeds stay blank until the engine reports them.")
+                .font(.title3)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 460)
+            modelChoices
             GlassGroup {
                 HStack(spacing: Space.xs) {
                     ForEach(suggestions, id: \.label) { item in
@@ -86,9 +89,28 @@ struct ChatView: View {
                     }
                 }
             }
-            Spacer()
+            Spacer(minLength: Space.lg)
         }
+        .padding(.horizontal, Space.lg)
+        .frame(maxWidth: 720)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    @ViewBuilder
+    private var modelChoices: some View {
+        if model.catalog.local.isEmpty {
+            Button("Choose a model") { model.section = .models }
+                .primaryAction()
+        } else {
+            Picker("Model", selection: Bindable(model).selectedModel) {
+                Text("Choose a model").tag("")
+                ForEach(model.catalog.local) { item in
+                    Text(ModelTitle.line(name: item.pickerTitle, quant: item.quant)).tag(item.ref)
+                }
+            }
+            .pickerStyle(.menu)
+            .controlSize(.large)
+        }
     }
 
     private var composer: some View {
@@ -118,7 +140,7 @@ struct ChatView: View {
                     Image(systemName: model.streaming ? "stop" : "arrow.up")
                         .symbolRenderingMode(.hierarchical)
                 }
-                .modifier(ProminentIcon())
+                .primaryAction()
                 .disabled(!model.streaming && (model.selectedModel.isEmpty || model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
                 .accessibilityLabel(model.streaming ? "Stop" : "Send")
                 .keyboardShortcut(.return, modifiers: .command)
@@ -128,7 +150,7 @@ struct ChatView: View {
             .glassCapsule()
         }
         .padding(.horizontal, Space.lg)
-        .padding(.bottom, Space.md)
+        .padding(.bottom, 28)
         .frame(maxWidth: 720)
         .frame(maxWidth: .infinity)
     }

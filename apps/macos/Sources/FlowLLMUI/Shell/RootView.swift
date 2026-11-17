@@ -20,7 +20,7 @@ public struct RootView: View {
         .navigationSplitViewStyle(.balanced)
         .flowWindow()
         .modifier(AppearanceGate(preference: model.settings.appearance))
-        .frame(minWidth: 960, minHeight: 640)
+        .frame(minWidth: 1100, minHeight: 720)
         .toolbar { toolbar }
         .onAppear { model.boot() }
         .onChange(of: model.requestedFocus) { _, field in
@@ -111,13 +111,13 @@ public struct RootView: View {
                 } label: {
                     Label("New Chat", systemImage: "square.and.pencil")
                 }
-                .modifier(ProminentAction())
+                .primaryAction()
             }
         }
         if model.section == .models {
             ToolbarItem(placement: .primaryAction) {
                 Button("Look up") { Task { await model.lookupModel() } }
-                    .modifier(ProminentAction())
+                    .primaryAction()
                     .disabled(model.lookupText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
@@ -227,7 +227,7 @@ struct RenameSheet: View {
                     }
                 }
                 .keyboardShortcut(.defaultAction)
-                .modifier(ProminentAction())
+                .primaryAction()
             }
         }
         .formStyle(.grouped)

@@ -30,8 +30,9 @@ final class SnapshotTests: XCTestCase {
                 try Self.launchCapture(name: name, scheme: scheme, to: url)
                 let data = try Data(contentsOf: url)
                 XCTAssertGreaterThan(data.count, 8_000, label)
-                let yellow = try Self.placeholderYellowFraction(url)
-                XCTAssertLessThan(yellow, 0.30, "\(label) is \(yellow) placeholder yellow")
+            let yellow = try Self.placeholderYellowFraction(url)
+            XCTAssertLessThan(yellow, 0.30, "\(label) is \(yellow) placeholder yellow")
+            try Self.assertWallpaperShows(url, name: label)
                 written.append(url)
             }
         }
@@ -166,14 +167,14 @@ final class SnapshotTests: XCTestCase {
     /// read the window's own buffer and miss that blur, so the shot is the on-screen rectangle: the glass
     /// over the desktop picture.
     private static func capture<V: View>(_ view: V, scheme: ColorScheme, to url: URL) throws {
-        let canvas = ZStack(alignment: .bottom) {
+        let canvas = VStack(spacing: 0) {
             view.frame(width: windowSize.width, height: windowSize.height)
             Text("Layout fixture for review. Figures in this image are not measurements.")
                 .font(.system(size: 11))
+                .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, minHeight: 22, maxHeight: 22)
-                .background(.ultraThinMaterial)
         }
-        .frame(width: windowSize.width, height: windowSize.height)
+        .frame(width: windowSize.width, height: windowSize.height + 22)
         .preferredColorScheme(scheme)
 
         // `NSApp` stays nil until the shared application exists. The test host
@@ -188,7 +189,7 @@ final class SnapshotTests: XCTestCase {
         }
         let visible = screen.visibleFrame
         Self.note("screen \(NSStringFromRect(screen.frame)) visible \(NSStringFromRect(visible)) scale \(screen.backingScaleFactor)")
-        guard visible.width >= windowSize.width, visible.height >= windowSize.height else {
+        guard visible.width >= windowSize.width, visible.height >= windowSize.height + 22 else {
             throw NSError(domain: "Snapshot", code: 5, userInfo: [
                 NSLocalizedDescriptionKey: "display \(NSStringFromRect(visible)) cannot hold \(windowSize.width)x\(windowSize.height)",
             ])
@@ -212,17 +213,19 @@ final class SnapshotTests: XCTestCase {
         window.level = .floating
         window.sharingType = .readOnly
         window.appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
+        let shotSize = NSSize(width: windowSize.width, height: windowSize.height + 22)
         let hosting = NSHostingView(rootView: canvas)
         hosting.sizingOptions = []
         hosting.wantsLayer = true
+        hosting.layer?.isOpaque = false
         hosting.layer?.backgroundColor = NSColor.clear.cgColor
-        hosting.frame = NSRect(origin: .zero, size: windowSize)
+        hosting.frame = NSRect(origin: .zero, size: shotSize)
         window.contentView = hosting
         window.setFrame(NSRect(
-            x: visible.midX - windowSize.width / 2,
-            y: visible.midY - windowSize.height / 2,
-            width: windowSize.width,
-            height: windowSize.height
+            x: visible.midX - shotSize.width / 2,
+            y: visible.midY - shotSize.height / 2,
+            width: shotSize.width,
+            height: shotSize.height
         ), display: true)
         window.makeKeyAndOrderFront(nil)
         window.orderFrontRegardless()
@@ -234,6 +237,7 @@ final class SnapshotTests: XCTestCase {
             RunLoop.current.run(until: Date().addingTimeInterval(0.05))
             hosting.layoutSubtreeIfNeeded()
             window.displayIfNeeded()
+            WindowChrome.revealDesktop(in: hosting, sidebarMaxX: 260)
         }
         Self.note("window \(window.windowNumber) frame \(NSStringFromRect(window.frame))")
         guard window.windowNumber > 0 else {
@@ -374,6 +378,66 @@ final class SnapshotTests: XCTestCase {
             }
             seen[url.lastPathComponent] = data
         }
+    }
+
+    /// A flat grey or white pane means the desktop is not showing through.
+    /// The wallpaper changes color across the window, so the blurred glass must too.
+    private static func assertWallpaperShows(_ url: URL, name: String) throws {
+        let data = try Data(contentsOf: url)
+        guard let rep = NSBitmapImageRep(data: data) else {
+            XCTFail("\(name) is not a bitmap")
+            return
+        }
+        let width = rep.pixelsWide
+        let height = rep.pixelsHigh
+        let top = min(height - 1, Int(Double(height) * 0.22))
+        let bottom = max(top + 1, Int(Double(height) * 0.78))
+        let content = colorDelta(
+            rep,
+            left: (Int(Double(width) * 0.34), Int(Double(width) * 0.55), top, bottom),
+            right: (Int(Double(width) * 0.62), Int(Double(width) * 0.90), top, bottom)
+        )
+        XCTAssertGreaterThan(content, 0.035, "\(name) content is a flat color (delta \(content))")
+        if !name.hasPrefix("palette") {
+            let side = max(24, Int(Double(width) * 0.16))
+            let sidebar = colorDelta(
+                rep,
+                left: (8, side, top, (top + bottom) / 2),
+                right: (8, side, (top + bottom) / 2, bottom)
+            )
+            XCTAssertGreaterThan(sidebar, 0.025, "\(name) sidebar is a flat color (delta \(sidebar))")
+        }
+    }
+
+    private static func colorDelta(_ rep: NSBitmapImageRep, left: (Int, Int, Int, Int), right: (Int, Int, Int, Int)) -> Double {
+        let a = meanColor(rep, x0: left.0, x1: left.1, y0: left.2, y1: left.3)
+        let b = meanColor(rep, x0: right.0, x1: right.1, y0: right.2, y1: right.3)
+        return abs(a.0 - b.0) + abs(a.1 - b.1) + abs(a.2 - b.2)
+    }
+
+    private static func meanColor(_ rep: NSBitmapImageRep, x0: Int, x1: Int, y0: Int, y1: Int) -> (Double, Double, Double) {
+        var r = 0.0, g = 0.0, b = 0.0, n = 0.0
+        var y = max(0, y0)
+        let yLimit = min(rep.pixelsHigh, y1)
+        let xStart = max(0, x0)
+        let xLimit = min(rep.pixelsWide, x1)
+        while y < yLimit {
+            var x = xStart
+            while x < xLimit {
+                if let color = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) {
+                    var rr: CGFloat = 0, gg: CGFloat = 0, bb: CGFloat = 0, aa: CGFloat = 0
+                    color.getRed(&rr, green: &gg, blue: &bb, alpha: &aa)
+                    r += Double(rr)
+                    g += Double(gg)
+                    b += Double(bb)
+                    n += 1
+                }
+                x += 8
+            }
+            y += 8
+        }
+        guard n > 0 else { return (0, 0, 0) }
+        return (r / n, g / n, b / n)
     }
 
     /// The ImageRenderer stand-in is a saturated yellow field. Real glass and the grey UI are not.

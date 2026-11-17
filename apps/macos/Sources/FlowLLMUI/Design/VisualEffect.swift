@@ -56,29 +56,44 @@ struct WindowChrome: NSViewRepresentable {
         window.titleVisibility = .hidden
         window.isMovableByWindowBackground = true
         window.title = "FlowLLM"
-        window.contentView?.wantsLayer = true
-        window.contentView?.layer?.backgroundColor = NSColor.clear.cgColor
-        quiet(window.contentView)
+        if let content = window.contentView {
+            content.wantsLayer = true
+            content.layer?.isOpaque = false
+            content.layer?.backgroundColor = NSColor.clear.cgColor
+            revealDesktop(in: content, sidebarMaxX: 260)
+        }
     }
 
-    /// NavigationSplitView paints an opaque well over the visual-effect view,
-    /// which is why the window read as flat dark grey. Scrollers and the
-    /// divider are cleared; materials are left alone.
-    private static func quiet(_ view: NSView?) {
-        guard let view else { return }
-        let name = NSStringFromClass(type(of: view))
-        if let scroll = view as? NSScrollView {
-            scroll.drawsBackground = false
-        }
-        if let clip = view as? NSClipView {
-            clip.drawsBackground = false
-        }
-        if name.contains("NSSplitView") || name.contains("Titlebar") || name.contains("NSThemeFrame") {
-            view.wantsLayer = true
-            view.layer?.backgroundColor = NSColor.clear.cgColor
+    /// The detail column paints `windowBackgroundColor`, which is why the
+    /// panes looked solid. The sidebar's own glass is left alone.
+    static func revealDesktop(in view: NSView, sidebarMaxX: CGFloat) {
+        let frame = view.convert(view.bounds, to: nil)
+        let sidebar = frame.width > 40 && frame.maxX <= sidebarMaxX && frame.minX < 40
+        if !sidebar {
+            if let effect = view as? NSVisualEffectView {
+                effect.material = .underWindowBackground
+                effect.blendingMode = .behindWindow
+                effect.state = .active
+            } else if let box = view as? NSBox {
+                box.fillColor = .clear
+                box.borderWidth = 0
+            } else {
+                let name = NSStringFromClass(type(of: view))
+                if name.contains("Split") || name.contains("Background") || name.contains("Effect") || view.layer?.backgroundColor != nil {
+                    view.wantsLayer = true
+                    view.layer?.isOpaque = false
+                    view.layer?.backgroundColor = NSColor.clear.cgColor
+                }
+            }
+            if let scroll = view as? NSScrollView {
+                scroll.drawsBackground = false
+            }
+            if let clip = view as? NSClipView {
+                clip.drawsBackground = false
+            }
         }
         for child in view.subviews {
-            quiet(child)
+            revealDesktop(in: child, sidebarMaxX: sidebarMaxX)
         }
     }
 }
