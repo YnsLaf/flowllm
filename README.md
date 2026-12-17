@@ -273,7 +273,7 @@ pytest -m "not integration"
 
 The unit tests build tiny Qwen2, Mixtral, and Qwen2-MoE models locally and need no network. Tests marked `mps` run only on an Apple GPU. `pytest -m integration` downloads `Qwen/Qwen2.5-0.5B-Instruct`. The version lives in `flowllm/__init__.py`.
 
-Bugs and ideas: [open an issue](https://github.com/YnsLaf/flowllm/issues).
+What changed in each version: [CHANGELOG.md](CHANGELOG.md). Bugs and ideas: [open an issue](https://github.com/YnsLaf/flowllm/issues).
 
 ## License
 
