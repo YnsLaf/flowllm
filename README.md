@@ -19,6 +19,7 @@
 <p align="center">
   <a href="#install">Install</a> ·
   <a href="#quick-start">Quick start</a> ·
+  <a href="#how-to-use">How to use</a> ·
   <a href="#results">Results</a> ·
   <a href="#how-it-works">How it works</a> ·
   <a href="#commands">Commands</a> ·
@@ -113,6 +114,60 @@ flowllm chat ollama:qwen2.5:7b                                    # a model you 
 flowllm chat ~/models/some-model-Q4_K_M.gguf                      # any GGUF file
 flowllm selftest --quick                                          # a 0.5B benchmark in a few minutes
 ```
+
+## How to use
+
+### 1. Pick a model for your memory
+
+What decides the speed is how the model's size compares with your Mac's memory, and whether it is a mixture of experts:
+
+| The model is | What flowllm does | Measured on a 16 GB MacBook Air M5 |
+|---|---|---|
+| well under your RAM | runs it fully in memory, on the GPU | Qwen2.5-7B: 25.2 tok/s, Qwen2.5-14B: 13.8 tok/s |
+| larger than your RAM, **mixture of experts** | keeps the shared part in memory, caches the experts that get used on the GPU, reads the rest from the SSD | Qwen3-30B-A3B: 16 to 26 tok/s |
+| larger than your RAM, dense | reads the layers that do not fit from the SSD for every token | Qwen2.5-32B: about 1 tok/s |
+
+On a Mac, a **mixture-of-experts** model in **MLX 4-bit** gets the most out of the memory: on 16 GB, `mlx-community/Qwen3-30B-A3B-Instruct-2507-4bit` ran at 16 to 26 tok/s although it is larger than the RAM. A dense model larger than your RAM works, but it is for short answers, not for long chats. All measurements so far come from a 16 GB Mac; with more memory, more of a model stays in memory.
+
+Which engine runs it follows from the model: an `mlx:` model goes to MLX (fastest on Apple Silicon), a GGUF file or an Ollama model to llama.cpp, and a Hugging Face checkpoint to flowllm's own engine, which is slower than llama.cpp on a model that fits (4 against 25 tok/s on 7B).
+
+### 2. Download it
+
+```bash
+flowllm pull mlx-community/Qwen3-30B-A3B-Instruct-2507-4bit
+```
+
+`mlx:` models are found in the Hugging Face cache, so pull them first. A model you already pulled with Ollama needs nothing: `flowllm chat ollama:qwen2.5:7b`. For a GGUF repo with several quantizations, pick one file with `--file`.
+
+### 3. Tune it once
+
+```bash
+flowllm tune mlx:mlx-community/Qwen3-30B-A3B-Instruct-2507-4bit
+```
+
+A few minutes, once per model and Mac. It measures how much memory to leave to macOS, how many threads read from the SSD, and whether a small draft model helps, keeps the fastest setting that stayed safe and correct, and `chat` uses it from then on. On the M5 it made the 30B model 12 % faster.
+
+### 4. Free memory before a big model
+
+Close large apps first, above all browsers and other models. The 30B model ran at 16 to 26 tok/s with them closed and at 6.5 to 8.4 tok/s with Chrome and another model open. The home screen shows the free memory; under 10 GB it says so. `tune` and `selftest --big moe` unload Ollama's models and wait until 10 GB are free, but flowllm never closes other apps for you.
+
+### 5. Chat
+
+```bash
+flowllm          # then: chat 1
+```
+
+`/clear` empties the conversation when the context bar at the bottom fills up, `/bye` goes back to the models, and Ctrl+C stops an answer. `flowllm chat <model> --temperature 0` decodes greedily: the most likely word every time.
+
+<details>
+<summary><b>More tips</b></summary>
+
+- **Dense models larger than RAM:** keep a small model of the same family on disk, for example `flowllm pull mlx-community/Qwen2.5-1.5B-Instruct-4bit` next to Qwen2.5-32B. flowllm picks it as a draft model by itself (same tokenizer, at most 1/16 of the size), which roughly doubled the 32B's speed on a cool Mac. A fanless MacBook Air under minutes of full load can be faster without it; `tune` measures which.
+- **Heat:** a fanless MacBook Air slows down under long full load: over five minutes without a break the 30B model settled at 19 to 20 tok/s.
+- **Check your machine:** `flowllm info` shows the device and free memory, and `flowllm selftest --quick` runs a 0.5B benchmark in a few minutes.
+- **Images:** install mflux (`uv tool install mflux`), pull `mflux-community/qwen-image-2512-mflux-q4`, and type `image <n> "a red fox in the snow"` in the app.
+
+</details>
 
 ## Results
 
