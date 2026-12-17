@@ -1,10 +1,16 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 (2026-12-17)
+
+flowllm is a terminal tool. This release removes the local API that was built for a macOS app.
 
 ### Removed
 
-- **`flowllm serve`** and the `app` extra (`starlette`, `uvicorn`). The macOS app it was built for is not part of flowllm; flowllm is a terminal tool. `pip install 'flowllm[app]'` now warns that the extra does not exist and installs flowllm without it.
+- **`flowllm serve`** and the `app` extra (`starlette`, `uvicorn`). The macOS app it was built for is not part of flowllm. `pip install 'flowllm[app]'` now warns that the extra does not exist and installs flowllm without it.
+
+### Documentation
+
+- The README explains how to run flowllm on Windows through WSL2 (not yet tested or measured there).
 
 ## 0.3.0 (2026-12-17)
 

@@ -1,6 +1,6 @@
 """FlowLLM – stream Hugging Face models from disk, and keep what fits."""
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
 from .engine import FlowLLM, Generation
 from .prepare import prepare
