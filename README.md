@@ -89,7 +89,7 @@ On a CPU-only Linux machine, install the CPU wheel of PyTorch first: `pip instal
 - **Python 3.10 or newer.** macOS system Python is often 3.9, and its pip (21.x) cannot install this package. Install a current one with `brew install python` or from [python.org](https://www.python.org/downloads/macos/).
 - **macOS** (Apple Silicon for the MLX engine) or **Linux** (CUDA or CPU).
 - Disk space for the models you download.
-- Optional extras: `mlx` (Apple Silicon), `llamacpp` (GGUF and Ollama models), `app` (`flowllm serve`, the local API for the macOS app).
+- Optional extras: `mlx` (Apple Silicon), `llamacpp` (GGUF and Ollama models).
 - Image models run in mflux's own environment: `uv tool install mflux`.
 
 Uninstall: `rm -rf ~/.local/share/flowllm ~/.local/bin/flowllm`.
@@ -275,7 +275,6 @@ Smaller models skip all of this and run fully on the GPU.
 | `mps-check` | Check the Metal kernel against the reference math on every shape a 7B model uses. |
 | `bench` | Time the flowllm engine against transformers and AirLLM. |
 | `predictor` | Fit the optional FFN neuron predictor (experimental). |
-| `serve` | Local API for the macOS app, on 127.0.0.1 only ([`docs/app-api.md`](docs/app-api.md)). |
 
 `flowllm <command> --help` lists every flag. Useful ones for `chat`: `--temperature 0` for greedy decoding, `--max-ram 6GB` to cap the memory budget, `--gpu-layers` and `--n-ctx` for a GGUF. `chat` understands `/exit` and `/clear`.
 
@@ -317,12 +316,11 @@ To add a run to the progress page: list the report in `docs/progress/runs.json`,
 | [Image streaming](docs/image-streaming.md) | Qwen-Image 20B on 16 GB. |
 | [CPU benchmark](docs/cpu-benchmark.md) | The flowllm engine against transformers and AirLLM on a CPU-only VM. |
 | [Techniques](docs/techniques.md) | What was tried, and why it stayed or went. |
-| [App API](docs/app-api.md) | `flowllm serve`, the local API for the macOS app. |
 
 ## Development
 
 ```bash
-pip install -e ".[dev,app]"
+pip install -e ".[dev]"
 pytest -m "not integration"
 ```
 

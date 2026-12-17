@@ -11,7 +11,7 @@
 #
 # Settings (environment variables):
 #   FLOWLLM_VENV    where the virtualenv goes (default ~/.local/share/flowllm/venv)
-#   FLOWLLM_EXTRAS  optional extras, comma separated: mlx, llamacpp, app
+#   FLOWLLM_EXTRAS  optional extras, comma separated: mlx, llamacpp
 #                   (default: mlx on Apple Silicon, none elsewhere)
 #
 # Uninstall: rm -rf ~/.local/share/flowllm ~/.local/bin/flowllm

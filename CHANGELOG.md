@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Removed
+
+- **`flowllm serve`** and the `app` extra (`starlette`, `uvicorn`). The macOS app it was built for is not part of flowllm; flowllm is a terminal tool. `pip install 'flowllm[app]'` now warns that the extra does not exist and installs flowllm without it.
+
 ## 0.3.0 (2026-12-17)
 
 The first public release of flowllm: run open models that are larger than your RAM, on the machine you already have. flowllm keeps what fits in memory and streams the rest from the SSD, on its own engine, on Apple's MLX, or on llama.cpp's kernels.
