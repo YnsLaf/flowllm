@@ -60,6 +60,8 @@ curl -fsSL https://raw.githubusercontent.com/YnsLaf/flowllm/main/install.sh | sh
 
 The installer finds Python 3.10 or newer, puts flowllm in its own virtualenv (`~/.local/share/flowllm/venv`), and links the `flowllm` command into `~/.local/bin`. On Apple Silicon it includes the MLX engine. On Linux without an NVIDIA driver it installs the CPU build of PyTorch. Run it again to update.
 
+**Windows:** flowllm does not run natively on Windows. Use [WSL2](https://learn.microsoft.com/en-us/windows/wsl/install) and run the same command in its Linux shell. Keep the models in WSL's own file system (the Hugging Face cache, `~/.cache/huggingface`, already is), not under `/mnt/c`: WSL2 reads Windows drives much more slowly, and flowllm streams the weights from the disk. flowllm has not been tested or measured on WSL2 yet.
+
 To also run GGUF files and Ollama models on llama.cpp (builds `llama-cpp-python`, which takes a few minutes):
 
 ```bash
