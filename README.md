@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/banner.png" alt="flowllm" width="720">
+  <img src="assets/demo/banner.gif" alt="flowllm: stream layers, keep what fits, fetch only what fires" width="720">
 </p>
 
 <p align="center">
@@ -10,9 +10,9 @@
 
 <p align="center">
   <a href="https://github.com/YnsLaf/flowllm/actions/workflows/tests.yml"><img alt="Tests" src="https://github.com/YnsLaf/flowllm/actions/workflows/tests.yml/badge.svg"></a>
+  <a href="https://github.com/YnsLaf/flowllm/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/YnsLaf/flowllm?color=2EC4B6"></a>
   <img alt="Python 3.10+" src="https://img.shields.io/badge/python-3.10%2B-3776AB">
   <img alt="macOS and Linux" src="https://img.shields.io/badge/platform-macOS%20%7C%20Linux-555">
-  <img alt="CUDA, MPS, CPU" src="https://img.shields.io/badge/device-CUDA%20%7C%20MPS%20%7C%20CPU-1F6F78">
   <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-2A78D6"></a>
 </p>
 
@@ -26,17 +26,19 @@
 </p>
 
 <p align="center">
-  <a href="docs/progress.md">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="assets/progress/hero_dark.png">
-      <img src="assets/progress/hero_light.png" alt="Largest model flowllm runs on a 16 GB MacBook Air over time: 0.5B, 7B, 14B, then a 32B model of 19.85 GB, larger than the RAM." width="820">
-    </picture>
-  </a>
+  <img src="assets/demo/terminal-app.gif" alt="The flowllm terminal app: the home screen lists this Mac's free memory and four models, then a chat with Qwen3-30B-A3B streams its answer at 18.9 tok/s." width="860">
   <br>
-  <sub>Every point is a self-test run with correct output. <a href="docs/progress.md">Full history and comparisons.</a></sub>
+  <sub>The terminal app. For this recording a stand-in replays a written answer at the speed Qwen3-30B-A3B measured on a 16 GB MacBook Air M5; <a href="#results">the measurements</a> are below. <a href="scripts/demo_gif.py">How it was recorded.</a></sub>
 </p>
 
 ## Highlights
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/progress/glance_dark.png">
+    <img src="assets/progress/glance_light.png" alt="What flowllm runs on a 16 GB MacBook Air M5: Qwen2.5-7B (4.68 GB) at 25.2 tok/s, Qwen2.5-14B (8.99 GB) at 13.8 tok/s, Qwen3-30B-A3B (17.2 GB) at 16 to 26 tok/s, Qwen2.5-32B (18.4 GB) at about 1 tok/s, and Qwen-Image 20B (27.6 GB) at 815 s for a 1024 x 1024 image; the last three are larger than the 16 GB of RAM." width="820">
+  </picture>
+</p>
 
 Measured on a MacBook Air M5 with 16 GB:
 
