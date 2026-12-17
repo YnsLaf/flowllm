@@ -1,12 +1,14 @@
 [build-system]
-requires = ["setuptools>=61"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "flowllm"
-version = "0.2.0"
+dynamic = ["version"]
 description = "Run Hugging Face LLMs on ordinary hardware by pinning the layers that fit and streaming only the parameters you need"
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.10"
 dependencies = [
     "torch>=2.2",
@@ -29,8 +31,12 @@ keywords = [
     "mixture-of-experts",
     "cli",
     "huggingface",
+    "apple-silicon",
+    "mlx",
+    "gguf",
 ]
 classifiers = [
+    "Development Status :: 3 - Alpha",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3 :: Only",
     "Programming Language :: Python :: 3.10",
@@ -39,7 +45,8 @@ classifiers = [
     "Programming Language :: Python :: 3.13",
     "Environment :: Console",
     "Intended Audience :: Developers",
-    "Operating System :: OS Independent",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
 
@@ -59,6 +66,9 @@ mlx = ["mlx>=0.20", "mlx-lm==0.29.1"]
 
 [project.scripts]
 flowllm = "flowllm.cli:main"
+
+[tool.setuptools.dynamic]
+version = { attr = "flowllm.__version__" }
 
 [tool.setuptools.packages.find]
 include = ["flowllm*"]

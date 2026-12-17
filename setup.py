@@ -22,21 +22,29 @@ if sys.version_info < MIN:
     )
     raise SystemExit(1)
 
+import re
+from pathlib import Path
+
 from setuptools import find_packages, setup
+
+# The version lives in one place: flowllm/__init__.py.
+_INIT = Path(__file__).resolve().parent / "flowllm" / "__init__.py"
+VERSION = re.search(r'^__version__ = "([^"]+)"', _INIT.read_text(encoding="utf-8"), re.M).group(1)
 
 _LEGACY = dict(
     name="flowllm",
-    version="0.2.0",
+    version=VERSION,
     description="Run Hugging Face LLMs by pinning the layers that fit and streaming the rest",
     python_requires=">=3.10",
     packages=find_packages(include=["flowllm*"]),
-    package_data={"flowllm": ["csrc/*", "webui/static/*"]},
+    package_data={"flowllm": ["csrc/*"]},
     install_requires=[
         "torch>=2.2",
         "transformers>=4.44,<5",
         "safetensors>=0.4",
         "huggingface_hub>=0.23",
         "rich>=13",
+        "textual>=8",
         "psutil>=5.9",
         "numpy>=1.24",
         "matplotlib>=3.8",

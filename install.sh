@@ -3,16 +3,31 @@
 #
 # Finds Python 3.10+, creates a private virtualenv (so an old system pip is
 # never asked to do an editable install), upgrades pip inside that env, and
-# links `flowllm` onto ~/.local/bin.
+# links `flowllm` onto ~/.local/bin. Running it again updates flowllm.
 #
 #   curl -fsSL https://raw.githubusercontent.com/YnsLaf/flowllm/main/install.sh | sh
 #
 # From a git checkout, ./install.sh installs that checkout instead of GitHub.
+#
+# Settings (environment variables):
+#   FLOWLLM_VENV    where the virtualenv goes (default ~/.local/share/flowllm/venv)
+#   FLOWLLM_EXTRAS  optional extras, comma separated: mlx, llamacpp, app
+#                   (default: mlx on Apple Silicon, none elsewhere)
+#
+# Uninstall: rm -rf ~/.local/share/flowllm ~/.local/bin/flowllm
 set -eu
 
-REPO="git+https://github.com/YnsLaf/flowllm.git"
+REPO="https://github.com/YnsLaf/flowllm/archive/refs/heads/main.tar.gz"
 VENV="${FLOWLLM_VENV:-$HOME/.local/share/flowllm/venv}"
 BIN_DIR="${HOME}/.local/bin"
+
+if [ -z "${FLOWLLM_EXTRAS+set}" ]; then
+    if [ "$(uname)" = "Darwin" ] && [ "$(uname -m)" = "arm64" ]; then
+        FLOWLLM_EXTRAS="mlx"
+    else
+        FLOWLLM_EXTRAS=""
+    fi
+fi
 
 say() { printf '\033[1;36m==>\033[0m %s\n' "$1"; }
 fail() { printf '\033[1;31mError:\033[0m %s\n' "$1" >&2; exit 1; }
@@ -76,7 +91,9 @@ if [ -n "${0:-}" ] && [ -f "$0" ]; then
 fi
 
 say "Creating $VENV"
-"$PY" -m venv "$VENV"
+if ! "$PY" -m venv "$VENV"; then
+    fail "could not create a virtualenv with $PY. On Debian/Ubuntu: sudo apt install python3-venv"
+fi
 # The venv's pip is current enough for pyproject installs. Upgrade it anyway
 # so an old ensurepip wheel is not what resolves the package.
 "$VENV/bin/python" -m pip install --upgrade "pip>=23" "setuptools>=64" wheel
@@ -86,8 +103,26 @@ if [ "$(uname)" = "Linux" ] && ! command -v nvidia-smi >/dev/null 2>&1; then
     "$VENV/bin/python" -m pip install torch --index-url https://download.pytorch.org/whl/cpu
 fi
 
-say "Installing flowllm"
-"$VENV/bin/python" -m pip install "$SOURCE"
+TARGET="$SOURCE"
+if [ -n "$FLOWLLM_EXTRAS" ]; then
+    case "$SOURCE" in
+        /*) TARGET="$SOURCE[$FLOWLLM_EXTRAS]" ;;
+        *) TARGET="flowllm[$FLOWLLM_EXTRAS] @ $SOURCE" ;;
+    esac
+    case ",$FLOWLLM_EXTRAS," in
+        *,llamacpp,*)
+            if [ "$(uname)" = "Darwin" ]; then
+                export CMAKE_ARGS="${CMAKE_ARGS:--DGGML_METAL=on}"
+            fi
+            ;;
+    esac
+    say "Installing flowllm with extras: $FLOWLLM_EXTRAS"
+else
+    say "Installing flowllm"
+fi
+# An earlier install of the same version would count as up to date.
+"$VENV/bin/python" -m pip uninstall -y -q flowllm >/dev/null 2>&1 || true
+"$VENV/bin/python" -m pip install "$TARGET"
 
 mkdir -p "$BIN_DIR"
 ln -sfn "$VENV/bin/flowllm" "$BIN_DIR/flowllm"

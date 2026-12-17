@@ -13,7 +13,7 @@ import sys
 import threading
 
 def status_title(cpu_percent: float, used: int, total: int, version: str | None = None) -> str:
-    """``FlowLLM v0.2.0 · CPU 17% · RAM 12.4/16 GB``"""
+    """``FlowLLM v0.3.0 · CPU 17% · RAM 12.4/16 GB``"""
     if version is None:
         from . import __version__ as version
     return f"FlowLLM v{version} · CPU {cpu_percent:.0f}% · RAM {used / 2**30:.1f}/{total / 2**30:.0f} GB"

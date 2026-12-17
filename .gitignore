@@ -16,3 +16,6 @@ dist/
 models/
 *.safetensors
 flowllm.json
+
+# macOS
+.DS_Store

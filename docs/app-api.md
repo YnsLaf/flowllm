@@ -3,7 +3,7 @@
 `flowllm serve` is the HTTP API the macOS app talks to. It binds **127.0.0.1 only**, on a port you pass or on a free port when you pass `0`. When the socket is bound it prints one JSON line on stdout and nothing else:
 
 ```json
-{"port":53117,"version":"0.2.0"}
+{"port":53117,"version":"0.3.0"}
 ```
 
 The version is `flowllm.__version__`. Uvicorn's log goes to stderr.
@@ -33,7 +33,7 @@ Unknown fields on an event can be ignored. `phase` and `speed` on progress event
 ## GET /v1/health
 
 ```json
-{"ok":true,"version":"0.2.0"}
+{"ok":true,"version":"0.3.0"}
 ```
 
 ## GET /v1/system
@@ -49,7 +49,7 @@ Live readings. A probe that does not exist is null. Backends that are not usable
   "memory_pressure": "The system has 4294967296 (1048576 pages with a page size of 4096).\n\nSystem-wide memory free percentage: 40%",
   "thermal_state": {"source": "sysctl machdep.xcpm.cpu_thermal_level", "value": 0},
   "disk_free_bytes": 80000000000,
-  "disk_path": "/Users/younes",
+  "disk_path": "/Users/you",
   "backends": [
     {"id": "native", "available": true, "reason": null, "detail": "python"},
     {"id": "mlx", "available": false, "reason": "MLX is not installed. On Apple Silicon it is the natural matmul backend; this build keeps the torch MPS path and leaves the hook empty."},
@@ -75,8 +75,8 @@ Local models plus the registry. This does not contact the hub.
   "local": [
     {
       "name": "Qwen2.5-0.5B-Instruct-int4",
-      "path": "/Users/younes/.cache/flowllm/Qwen2.5-0.5B-Instruct-int4",
-      "ref": "/Users/younes/.cache/flowllm/Qwen2.5-0.5B-Instruct-int4",
+      "path": "/Users/you/.cache/flowllm/Qwen2.5-0.5B-Instruct-int4",
+      "ref": "/Users/you/.cache/flowllm/Qwen2.5-0.5B-Instruct-int4",
       "kind": "flowllm",
       "size_bytes": 420000000,
       "quant": "int4",
@@ -191,7 +191,7 @@ Prepare progress, after the files are on disk:
 A log line is `{"type":"log","line":"..."}`. The result copies the hub total and, when prepare ran, the `PrepareReport` fields from that run (`elapsed_s`, `weight_bytes`, `shards_written`, …). It does not invent a speed.
 
 ```json
-{"type":"result","id":"org/name","repo":"org/name","path":"/Users/younes/.cache/huggingface/hub/...","download_bytes":1000,"fake":false,"prepare":{"path":"/Users/younes/FlowLLM/models/org-name-int4","quant":"int4","layers":24,"elapsed_s":12.0,"weight_bytes":500,"directory_bytes":520,"source_bytes":1000,"peak_rss_bytes":800,"max_held_bytes":40,"shards_written":20,"shards_skipped":4,"shards_rewritten":0,"fake":false}}
+{"type":"result","id":"org/name","repo":"org/name","path":"/Users/you/.cache/huggingface/hub/...","download_bytes":1000,"fake":false,"prepare":{"path":"/Users/you/FlowLLM/models/org-name-int4","quant":"int4","layers":24,"elapsed_s":12.0,"weight_bytes":500,"directory_bytes":520,"source_bytes":1000,"peak_rss_bytes":800,"max_held_bytes":40,"shards_written":20,"shards_skipped":4,"shards_rewritten":0,"fake":false}}
 ```
 
 ```json
@@ -306,7 +306,7 @@ Reads `results.json` and `benchmark_*.json` under `~/FlowLLM/results` and under 
       "id": "results/mac-20261112-010203/results.json",
       "date": "2026-11-12T01:02:03+00:00",
       "model": "Qwen/Qwen2.5-0.5B-Instruct",
-      "path": "/Users/younes/FlowLLM/results/mac-20261112-010203/results.json",
+      "path": "/Users/you/FlowLLM/results/mac-20261112-010203/results.json",
       "numbers": {"started": "2026-11-12T01:02:03+00:00", "model": "Qwen/Qwen2.5-0.5B-Instruct", "steps": []}
     }
   ]
